@@ -13,6 +13,7 @@
 - [二、检测服务器 IPv6 连通性](#二检测服务器-ipv6-连通性)
 - [三、部署与升级（全新安装 / 存量无痛升级）](#三部署与升级全新安装--存量无痛升级)
 - [四、新版管理控制台使用指南](#四新版管理控制台使用指南)
+  - [4.0 打开管理控制台（SSH 隧道完整步骤）](#40-打开管理控制台ssh-隧道完整步骤)
   - [4.1 总览与用户](#41-总览与用户)
   - [4.2 直连规则（订阅内联）](#42-直连规则订阅内联)
   - [4.3 账单与设置](#43-账单与设置)
@@ -135,24 +136,33 @@ sb-user add admin 0
 
 ### 3.3 存量旧版服务器原地无痛升级（`--UPGRADE`）
 
-如果你的服务器之前已部署过本仓库或上游 `SkYFly2233/NEU-campus-free` 旧版，**无需删库重装**，按下面两步即可保留全部用户、已用流量、证书与原订阅链接完成升级：
+如果你的服务器之前已部署过本仓库或上游 `SkYFly2233/NEU-campus-free` 旧版，**无需删库重装**，按下面步骤即可保留全部用户、已用流量、证书与原订阅链接完成升级。
+
+#### 第一步：手动留一份整目录备份（双保险）
 
 ```bash
-# 第一步：手动留一份整目录备份（双保险，回滚时解压即可）
 systemctl stop sb-user-web.service
 /usr/bin/sb-user collect || true
 tar -czf /root/sing-box-backup-$(date +%F-%H%M).tar.gz /etc/sing-box
+```
 
-# 第二步：拉取新版脚本并执行保留数据的原地升级
+> **重要提醒（避免踩坑）**：上面第一条命令为了保证 SQLite 数据库（WAL 模式）备份完整，会先**停掉 `sb-user-web.service` 网页服务**。如果你执行完这三条备份命令后**没有立刻继续执行第二步升级**，或者升级过程中中途取消/报错退出了，网页服务会一直保持停止状态（`inactive (dead)`），此时后台会打不开——必须继续跑完第二步升级，或者先执行下面这条命令**手动重新开启网页服务**：
+> ```bash
+> systemctl start sb-user-web.service
+> ```
+
+#### 第二步：拉取新版脚本并执行原地升级
+
+```bash
 wget --no-check-certificate -O /root/sing-box.sh \
   "https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sing-box.sh" \
   && chmod +x /root/sing-box.sh \
   && bash /root/sing-box.sh --UPGRADE -c
 ```
 
-升级脚本会自动备份 `users.db`（含 `-wal`/`-shm`）、证书与配置到 `/root/sing-box-user-preserve-*`，写入新版 `sb-user.py`、`admin-page.html` 与支持 `direct-rules`（`64k` 请求体）的 `/etc/sing-box/nginx.conf`，随后平滑迁移 SQLite 新表新列并重渲染所有用户订阅。
+升级脚本会自动备份 `users.db`（含 `-wal`/`-shm`）、证书与配置到 `/root/sing-box-user-preserve-*`，写入新版 `sb-user.py`、`admin-page.html` 与新版 `/etc/sing-box/nginx.conf`（公网仅放行订阅，关闭公网管理入口），随后平滑迁移 SQLite 新表新列、重渲染所有用户订阅并自动重启各项服务。
 
-**升级后验收命令**：
+#### 第三步：升级后验收（确认服务均已重新开启）
 
 ```bash
 systemctl status sing-box sb-user-web.service sb-user-collect.timer --no-pager
@@ -160,21 +170,55 @@ nginx -t -c /etc/sing-box/nginx.conf && pgrep -af "nginx.*sing-box"
 sb-user list
 ```
 
-全部为 `active (running)` 后，直接打开原来的管理员网页地址即可使用新版控制台（以后在 VPS 上执行 `sb` 菜单在线升级也会自动拉取本仓库最新版）。
+确认输出中 `sing-box` 和 `sb-user-web.service` 都是 **`active (running)`**。如果发现 `sb-user-web.service` 仍显示 `inactive (dead)`，直接补跑一条 `systemctl enable --now sb-user-web.service` 即可拉起。以后在 VPS 上执行 `sb` 菜单在线升级也会自动拉取本仓库最新版。
 
 ---
 
 ## 四、新版管理控制台使用指南
 
-#### 打开控制台（通过 SSH 隧道，免密且不暴露公网）
+### 4.0 打开管理控制台（SSH 隧道完整步骤）
 
-在自己电脑的终端执行一行 SSH 本地端口转发（保持窗口开启，或直接在 FinalShell 连接设置 →「隧道」里添加 `本地 18081 → 目标 127.0.0.1:18081`）：
+为避免 64 位长令牌暴露在浏览器地址栏、截图和历史记录中，新版已**彻底关闭公网管理入口**（公网直接访问旧的 `/user/<64位令牌>/page` 会返回 `404`，通过反向代理转发访问 `/admin` 会返回 `403`）。管理后台**仅允许通过本机 SSH 隧道访问 `http://127.0.0.1:18081/admin`**，免密码且公网零暴露。
+
+以下两种方式任选其一即可：
+
+#### 方法 A：FinalShell 图形化配置（推荐，配一次永久生效）
+
+1. 在 FinalShell 连接列表中，**右键**你的 VPS 连接 → 点击 **「设置」**。
+2. 在左侧切到 **「隧道」** 选项卡 → 点击 **「添加」**。
+3. 按下面参数填写并保存：
+   - **名称**：随便填（例如 `管理控制台`）
+   - **类型**：选择 **本地**（本地端口转发）
+   - **绑定 IP**：`127.0.0.1`
+   - **绑定端口**：`18081`
+   - **目标 IP**：`127.0.0.1`
+   - **目标端口**：`18081`
+4. 点击 **「确定」** 保存，**断开并重新连接一次 VPS**，隧道即自动生效。以后每次用 FinalShell 连上服务器，隧道都会自动打开。
+
+#### 方法 B：Windows 终端 / PowerShell 一行命令
+
+在自己电脑打开 PowerShell 或命令提示符，执行（把 `<服务器IP>` 换成你的 VPS IPv4 地址）：
 
 ```bash
 ssh -N -L 18081:127.0.0.1:18081 root@<服务器IP>
 ```
 
-隧道连通后，在浏览器直接打开 `http://127.0.0.1:18081/admin` 即可免密进入控制台。顶部悬浮胶囊导航分为三大分区：**总览与用户**、**直连规则**、**账单与设置**；右上角支持**浅色 / 深色主题**一键切换并记住偏好。
+输入服务器 root 密码后回车，**光标停在空白行不动即表示隧道已连通**（使用期间保持该窗口打开不要关闭，用完按 `Ctrl+C` 关闭即可）。
+
+#### 打开控制台
+
+隧道连通后，在电脑浏览器直接访问并收藏：
+
+```text
+http://127.0.0.1:18081/admin
+```
+
+> **如果浏览器打不开 `http://127.0.0.1:18081/admin`，按这 3 点快速排查**：
+> 1. **确认服务器网页服务处于运行中**：在 VPS 终端运行 `systemctl status sb-user-web.service --no-pager`。若显示 `inactive (dead)`（例如做完备份停过服务忘了重新开启），执行 `systemctl start sb-user-web.service` 即可。
+> 2. **确认本机 SSH 隧道已建立**：FinalShell 配置完隧道后需重连一次；命令行方式窗口不能关闭。
+> 3. **确认本地端口没冲突**：如果本机 `18081` 被其他软件占用，可把转发命令里的第一个端口改成别的（例如 `ssh -N -L 18082:127.0.0.1:18081 root@<服务器IP>`），然后浏览器打开 `http://127.0.0.1:18082/admin`。
+
+进入控制台后，顶部悬浮胶囊导航分为三大分区：**总览与用户**、**直连规则**、**账单与设置**；右上角支持**浅色 / 深色主题**一键切换并记住偏好。
 
 ### 4.1 总览与用户
 
