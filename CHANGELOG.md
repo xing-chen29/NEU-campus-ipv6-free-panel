@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
+
+## [2026-12-06] — Console Visualization & Quota Management Upgrade
+
+### Phase 1 — Quota Policies, Billing Cycles & Option B Admin Console
+- **UTC+8 Billing Cycle & Protection**: Added `billing_reset_day` (`1`–`31`, clamped for Feb/short months) and `auto_disable_over_quota` settings in SQLite `meta`; changing `billing_reset_day` updates the active cycle ID without zeroing current usage.
+- **User Lifecycle & Policies**: Added `note` (<=64 chars), `expires_at` (`YYYY-MM-DD`, inclusive of expiry day, admin immune), `disabled_reason` (`manual`/`quota`/`expired`), and `sub_mode` (`campus`/`normal`) with smooth SQLite auto-migration from legacy databases.
+- **Subscription Modes & Headers**: `campus` mode idempotently injects `💬 QQ/微信分流` + QQ/Weixin top rules; `normal` mode enables all nodes in `♻️ 自动选择` with `GEOSITE,cn,DIRECT` + `GEOIP,CN,DIRECT`. `Subscription-Userinfo` appends `; expire=<unix_ts>` (UTC+8 23:59:59) when `expires_at` is set.
+- **Atomic Credential Reset**: Added `POST api/users/<username>/reset-credentials` (non-admin only, 403 for admin) to rotate both subscription token and Hysteria2/TUIC password in one transaction.
+- **Option B Desktop Console (`admin-page.html`)**: Rebuilt with zero external dependencies (light/dark theme toggle, floating pill nav, 2x2 overview grid, card/table view toggle, slide-over management drawer, and custom 3-step `2025`–`9999` calendar picker replacing native `<input type="date">`).
+
+### Phase 2 — Server Health, Access-Stack Detection & Self-Hosted Direct Rules
+- **Server Health Monitor (`GET api/system`)**: Independent 5-second read-only endpoint (no `process_lock()`) reporting `sing-box` service status/uptime, CPU %, memory, and disk usage.
+- **Real-Time Access Stack**: Reuses existing `iptables-save` / `ip6tables-save` counters with a 60-second sliding window to display `IPv6`, `IPv4`, `双栈 v4+v6`, or `空闲` (with last-seen tooltip) per user.
+- **Self-Hosted Direct Rules (`custom-direct`)**:
+  - Read-only `GET /user/<token>/direct-rules` (no `process_lock()`) computing global `enabled_groups ∩ user direct_rule_groups`.
+  - Built-in presets (`cn_papers`, `en_papers`, `campus_common`, `custom`), eTLD+1 root domain normalization, `GET/PUT api/direct-rules` (64 KB body limit), and `PATCH api/users/<username>/direct-rules`.
+  - Unified cross-group CSV (UTF-8 BOM) & JSON all-in-one export/import with optional full-overwrite mode.
+  - Idempotent injection of `custom-direct` rule-provider and `RULE-SET,custom-direct,DIRECT` for both `campus` and `normal` templates.
+
+### Phase 3 — 30-Day Daily Traffic History & Quota Donut Card
+- **Daily Traffic Accounting**: Added `daily_usage` table (upserted only on positive deltas, 35-day retention pruned during `enforce_policy=True`, retained on user deletion for accurate server-wide totals).
+- **History API & SVG Chart**: Added read-only `GET api/history?days=30&username=` and a pure native SVG 30-day bar chart with user filter, 60-second independent polling, and hover tooltip.
+- **Monthly Quota Donut Card**: Redesigned the bottom-left server quota card with a native SVG circular donut ring, UTC+8 countdown pill (`剩余 X 天重置`), and 4-row breakdown (`月总量上限`, `本月已用`, `上传 / 下载`, `当前剩余`).
+
+### Installer, Compliance & Tests
+- Updated `sing-box.sh`: Nginx `/user/` regex includes `direct-rules`, `client_max_body_size 64k`, `custom-direct` template block, `SCRIPT_UPDATE_URL` pointed to `xing-chen29/VPS-management`, GPL-3.0 §5(a) header notices, and byte-identical base64 payloads.
+- Added `NOTICE`, `CHANGELOG.md`, and expanded `test_sb_user.py` to 23 unit tests.

@@ -4,6 +4,12 @@
 Each managed user receives a dedicated UDP port for each installed protocol.
 Linux firewall counters on those ports provide persistent per-user accounting without
 depending on the optional sing-box v2ray_api build tag.
+
+Based on SkYFly2233/NEU-campus-free (GNU GPL v3.0).
+Modified by xing-chen29 (2026-12-06) to add UTC+8 billing cycles, expiry/auto-disable
+policies, campus/normal subscription modes, server health monitoring, access-stack
+detection, self-hosted direct rules, and 30-day traffic history.
+Licensed under GNU GPL v3.0.
 """
 
 from __future__ import annotations

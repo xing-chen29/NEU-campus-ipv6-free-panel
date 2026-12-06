@@ -1,4 +1,16 @@
-# 校园网 IPv6 免流搭建教程
+# 校园网 IPv6 免流搭建教程（VPS-management 增强版）
+
+> **开源衍生与升级说明（GNU GPL v3.0）**：本项目（[`xing-chen29/VPS-management`](https://github.com/xing-chen29/VPS-management)）基于 [`SkYFly2233/NEU-campus-free`](https://github.com/SkYFly2233/NEU-campus-free) 进行二次开发，同时感谢原版多协议脚本 [`fscarmen/sing-box`](https://github.com/fscarmen/sing-box)。
+>
+> **本仓库新增控制台能力**：
+> - 浅/深色桌面管理控制台：60 秒实时网速波形、近 30 天每日流量柱状图、环形月流量配额卡、5 秒服务器健康监控（`sing-box` 运行时长 / CPU / 内存 / 磁盘）。
+> - 配额与账号治理：UTC+8 自定义账单重置日（修改不误清流量）、超额自动停用与新周期自动恢复、用户备注、到期日期（含 3 步自定义日历选择器）、校园免流/常规分流双模式切换、普通用户一键原子重置订阅与密码。
+> - 实时接入协议栈监测（`IPv6` / `IPv4` / `双栈` / `空闲`）与 VPS 自托管论文库/校园网直连规则（支持按用户分组控制与全分组 CSV/JSON 导入导出）。
+>
+> **存量服务器原地保留用户升级命令**：
+> ```bash
+> bash <(curl -fsSL https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sing-box.sh) -l --UPGRADE
+> ```
 
 本教程旨在使用校园网 IPv6 实现全局免费上网。
 
@@ -134,7 +146,7 @@ ping -6 -n 20 你服务器的IPv6地址
 在 FinalShell 里，把下面这一整行命令**复制粘贴**进去，然后按回车：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/SkYFly2233/NEU-campus-free/main/sing-box.sh) -l
+bash <(curl -fsSL https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sing-box.sh) -l
 ```
 
 下载可能会等一会。如果需要依赖就安装。
@@ -375,7 +387,8 @@ http://132.xx.xx.123:xxxxx/9xxxxxx00-xxxx-xxxx-xxxx-65xxxxxxxxe0/clash-campus-fr
 * 使用本程序必循遵守部署免责声明。使用本程序必循遵守部署服务器所在地、所在国家和用户所在国家的法律法规, 程序作者不对使用者任何不当行为负责。
 
 
-## 开源证书
+## 开源协议与致谢
 
-* 本项目严格遵守 GNU GPL v3 许可证 [LICENSE](LICENSE)。
-* 任何形式的复制、分发、修改或衍生使用，必须完整保留原版权声明、许可证文本，并以相同许可证开源发布。违反此条款（如闭源使用、商业独占或未开源修改版）将被视为抄袭，作者保留追究法律责任的权利。
+* 本项目严格遵守 GNU GPL v3.0 许可证（详见 [LICENSE](LICENSE)），完整上游归属与改动记录见 [NOTICE](NOTICE) 与 [CHANGELOG.md](CHANGELOG.md)。
+* 感谢直接上游项目 [SkYFly2233/NEU-campus-free](https://github.com/SkYFly2233/NEU-campus-free) 与原版多协议脚本 [fscarmen/sing-box](https://github.com/fscarmen/sing-box)。
+* 任何形式的复制、分发、修改或衍生使用，均须完整保留版权与修改声明、许可证文本，并以相同的 GNU GPL v3.0 许可证开源发布。
