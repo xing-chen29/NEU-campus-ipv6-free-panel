@@ -1588,22 +1588,36 @@
         }
       }
 
-      async function mutate(path, method, body, successMsg) {
+      async function mutate(path, method, body, successMsg, opts = {}) {
         if (state.busy) return null;
         state.busy = true;
+        const btn = opts.btn || null;
+        const prevText = btn ? btn.textContent : '';
+        if (btn) {
+          btn.disabled = true;
+          if (opts.loadingText) btn.textContent = opts.loadingText;
+        }
         try {
           const res = await request(path, {
             method,
             body: body === undefined ? undefined : JSON.stringify(body)
           });
+          const result = res || { ok: true };
+          if (typeof opts.onSuccess === 'function') {
+            await opts.onSuccess(result);
+          }
           if (successMsg) toast(successMsg);
           await load(true);
-          return res || { ok: true };
+          return result;
         } catch (err) {
           toast(err.message, true);
           return null;
         } finally {
           state.busy = false;
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = prevText;
+          }
         }
       }
 
@@ -1917,13 +1931,17 @@
           expires_at: expiresAt,
           sub_mode: $('#d-mode').value
         };
-        const res = await mutate(
+        await mutate(
           `/users/${encodeURIComponent(user.username)}/profile`,
           'PATCH',
           payload,
-          `已更新 ${user.username} 的资料`
+          `已更新 ${user.username} 的资料`,
+          {
+            btn: $('#d-save'),
+            loadingText: '保存中…',
+            onSuccess: () => closeDrawer()
+          }
         );
-        if (res) closeDrawer();
       });
 
       $('#d-toggle-btn').addEventListener('click', async () => {
@@ -1934,7 +1952,11 @@
           `/users/${encodeURIComponent(user.username)}/status`,
           'PATCH',
           { enabled: nextEnabled },
-          `用户 ${user.username} 已${nextEnabled ? '启用' : '停用'}`
+          `用户 ${user.username} 已${nextEnabled ? '启用' : '停用'}`,
+          {
+            btn: $('#d-toggle-btn'),
+            loadingText: nextEnabled ? '启用中…' : '停用中…'
+          }
         );
         if (res) {
           const updated = state.users.find(u => u.username === user.username);
@@ -1952,24 +1974,28 @@
       $('#reset-confirm').addEventListener('click', async () => {
         const username = state.drawerUser;
         if (!username) return;
-        const res = await mutate(
+        await mutate(
           `/users/${encodeURIComponent(username)}/reset-credentials`,
           'POST',
           {},
-          ''
-        );
-        if (res) {
-          resetDialog.close();
-          state.resetResultUrl = res.subscription || '';
-          $('#reset-result-copy').textContent = `已重置 ${username} 的订阅地址与节点密码，旧凭证已立即失效。`;
-          $('#reset-result-url').textContent = state.resetResultUrl;
-          if (state.resetResultUrl) {
-            await copyText(state.resetResultUrl, `${username} 的新订阅地址已自动复制`);
-          } else {
-            toast(`${username} 的订阅与密码已重置`);
+          '',
+          {
+            btn: $('#reset-confirm'),
+            loadingText: '重置中…',
+            onSuccess: async res => {
+              if (resetDialog.open) resetDialog.close();
+              state.resetResultUrl = res.subscription || '';
+              $('#reset-result-copy').textContent = `已重置 ${username} 的订阅地址与节点密码，旧凭证已立即失效。`;
+              $('#reset-result-url').textContent = state.resetResultUrl;
+              if (state.resetResultUrl) {
+                await copyText(state.resetResultUrl, `${username} 的新订阅地址已自动复制`);
+              } else {
+                toast(`${username} 的订阅与密码已重置`);
+              }
+              resetResultDialog.showModal();
+            }
           }
-          resetResultDialog.showModal();
-        }
+        );
       });
 
       $('#reset-result-copy-btn').addEventListener('click', () => {
@@ -1986,16 +2012,20 @@
       $('#delete-confirm').addEventListener('click', async () => {
         const username = state.drawerUser;
         if (!username) return;
-        const res = await mutate(
+        await mutate(
           `/users/${encodeURIComponent(username)}`,
           'DELETE',
           undefined,
-          `用户 ${username} 已删除`
+          `用户 ${username} 已删除`,
+          {
+            btn: $('#delete-confirm'),
+            loadingText: '删除中…',
+            onSuccess: () => {
+              if (deleteDialog.open) deleteDialog.close();
+              closeDrawer();
+            }
+          }
         );
-        if (res) {
-          deleteDialog.close();
-          closeDrawer();
-        }
       });
 
       /* Card & Table Click Delegation */
@@ -2105,7 +2135,11 @@
             billing_reset_day: resetDay,
             auto_disable_over_quota: state.autoDisable
           },
-          '账单与配额设置已保存'
+          '账单与配额设置已保存',
+          {
+            btn: $('#settings-submit'),
+            loadingText: '保存中…'
+          }
         );
         if (res) state.settingsDirty = false;
       });
@@ -2287,6 +2321,8 @@
       async function saveDirectRules(nextPayload, successMsg) {
         if (state.drSaving) return false;
         state.drSaving = true;
+        const addBtn = $('#dr-add-btn');
+        if (addBtn) addBtn.disabled = true;
         try {
           const data = await request('/direct-rules', {
             method: 'PUT',
@@ -2312,6 +2348,8 @@
           return false;
         } finally {
           state.drSaving = false;
+          const btnAfter = $('#dr-add-btn');
+          if (btnAfter) btnAfter.disabled = false;
         }
       }
 
