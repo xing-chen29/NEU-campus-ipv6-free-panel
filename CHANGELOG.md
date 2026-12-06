@@ -11,7 +11,7 @@ All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/N
 ### Phase 1 — Quota Policies, Billing Cycles & Option B Admin Console
 - **UTC+8 Billing Cycle & Protection**: Added `billing_reset_day` (`1`–`31`, clamped for Feb/short months) and `auto_disable_over_quota` settings in SQLite `meta`; changing `billing_reset_day` updates the active cycle ID without zeroing current usage.
 - **User Lifecycle & Policies**: Added `note` (<=64 chars), `expires_at` (`YYYY-MM-DD`, inclusive of expiry day, admin immune), `disabled_reason` (`manual`/`quota`/`expired`), and `sub_mode` (`campus`/`normal`) with smooth SQLite auto-migration from legacy databases.
-- **Subscription Modes & Headers**: `campus` mode idempotently injects `💬 QQ/微信分流` + QQ/Weixin top rules; `normal` mode enables all nodes in `♻️ 自动选择` with `GEOSITE,cn,DIRECT` + `GEOIP,CN,DIRECT`. `Subscription-Userinfo` appends `; expire=<unix_ts>` (UTC+8 23:59:59) when `expires_at` is set.
+- **Subscription Modes & Headers**: `campus` mode idempotently injects `💬 QQ/微信分流` + QQ/Weixin top rules; `normal` mode removes the unused `仅IPv6节点` provider and simplifies proxy groups to 4 (`📊 整体流量检测`, `🚀 节点选择`, `♻️ 自动选择` with `lazy: false`, `🛑 全球拦截`) plus `GEOSITE,cn,DIRECT` / `GEOIP,CN,DIRECT` and `MATCH,🚀 节点选择`. `GET /user/<token>/clash-campus-free` returns mode-specific RFC 5987 `Content-Disposition` names (`校园免流` / `常规代理`, no `.yaml` suffix), and `Subscription-Userinfo` appends `; expire=<unix_ts>` (UTC+8 23:59:59) when `expires_at` is set.
 - **Atomic Credential Reset**: Added `POST api/users/<username>/reset-credentials` (non-admin only, 403 for admin) to rotate both subscription token and Hysteria2/TUIC password in one transaction.
 - **Option B Desktop Console (`admin-page.html`)**: Rebuilt with zero external dependencies (light/dark theme toggle, floating pill nav, 2x2 overview grid, card/table view toggle, slide-over management drawer, and custom 3-step `2025`–`9999` calendar picker replacing native `<input type="date">`).
 
@@ -30,4 +30,6 @@ All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/N
 
 ### Installer, Compliance & Tests
 - Updated `sing-box.sh`: Nginx `/user/` regex includes `direct-rules`, `client_max_body_size 64k`, `SCRIPT_UPDATE_URL` pointed to `xing-chen29/VPS-management`, GPL-3.0 §5(a) header notices, and byte-identical base64 payloads.
-- Added `NOTICE`, `CHANGELOG.md`, and expanded `test_sb_user.py` to 23 unit tests.
+- Added deferred `sing-box` reload (`0.35s` post-response timer) to prevent proxy-induced duplicate `POST`/`DELETE` replays, plus minimal frosted-glass spinner/checkmark transition overlays in `admin-page.html`.
+- Added direct-rules connectivity & latency checker (`POST /admin/api/direct-rules/check` with SSRF guard + 10-thread TCP/TLS probe) and `neu-library-direct-rules.csv` (84 NEU library eTLD+1 root domains).
+- Added `NOTICE`, `CHANGELOG.md`, `AGENTS.md`, `project_memory/` engineering memory docs, and expanded `test_sb_user.py` to 24 unit tests.

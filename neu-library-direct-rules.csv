@@ -1,0 +1,85 @@
+﻿group,domain,label,enabled
+中文论文库,cnki.net,中国知网 CNKI（期刊/博硕/会议/年鉴/专利/研学）,1
+中文论文库,wanfangdata.com.cn,万方数据知识服务平台（全系列）,1
+中文论文库,cqvip.com,维普期刊与考试服务平台,1
+中文论文库,chaoxing.com,超星汇雅/超星期刊/名师讲坛,1
+中文论文库,duxiu.com,读秀图书与期刊搜索,1
+中文论文库,nstl.gov.cn,国家科技图书文献中心 (NSTL),1
+中文论文库,sciencereading.cn,科学文库（科学出版社电子书）,1
+中文论文库,drcnet.com.cn,国研网教育版,1
+中文论文库,bookan.com.cn,博看数据库 / 博看书苑,1
+中文论文库,cxstar.com,畅想之星智汇学堂,1
+中文论文库,bigan.net,笔杆网写作辅助工具,1
+中文论文库,ceicdata.com,CEIC 经济数据库,1
+中文论文库,metel.cn,多媒体教学资源库平台 MeTeL,1
+中文论文库,flylatex.com,FlyLaTeX 在线编辑器,1
+中文论文库,ckcest.cn,工程科技数字图书馆,1
+中文论文库,chineseall.cn,书香中国电子书,1
+中文论文库,koolearn.com,新东方多媒体学习库,1
+中文论文库,libvideo.com,知识视界（视频/智库/书画/服饰文化库）,1
+中文论文库,patyee.com,壹专利,1
+中文论文库,patentstar.com.cn,中国专利信息网,1
+中文论文库,vipexam.org,中科 VIPExam / UMajor 学习库,1
+中文论文库,keledge.com,可知电子书平台,1
+中文论文库,ireader.com,掌阅精选电子书,1
+中文论文库,exlibrisgroup.com.cn,东北大学学术资源发现与电子期刊导航 (Primo/SFX),1
+中文论文库,lexisnexis.com.cn,LexisNexis 中国法律实务信息数据库,1
+中文论文库,las.ac.cn,中科院联合目录集成服务系统,1
+英文论文库,ieee.org,IEEE Xplore (IEL),1
+英文论文库,sciencedirect.com,ScienceDirect 期刊全文 (Elsevier),1
+英文论文库,sciencedirectassets.com,ScienceDirect 静态与 PDF 资源,1
+英文论文库,elsevier.com,Elsevier 爱思唯尔,1
+英文论文库,springer.com,Springer / Springer Materials,1
+英文论文库,springerlink.com,SpringerLink 科技期刊与图书,1
+英文论文库,webofscience.com,Web of Science (SCIE/SSCI/CPCI/ESI/JCR/InCites),1
+英文论文库,clarivate.com,Clarivate 科睿唯安 (WOS/Derwent),1
+英文论文库,acm.org,ACM Digital Library,1
+英文论文库,acs.org,ACS Publications (美国化学会),1
+英文论文库,aip.org,AIP 美国物理联合会,1
+英文论文库,aps.org,APS 美国物理学会,1
+英文论文库,ascelibrary.org,ASCE 美国土木工程师学会,1
+英文论文库,asminternational.org,ASM 合金中心 / 相图 / 显微图像数据库,1
+英文论文库,asme.org,ASME 美国机械工程师学会,1
+英文论文库,bioone.org,BioOne 生命科学期刊,1
+英文论文库,cambridge.org,Cambridge Journals Online (剑桥期刊),1
+英文论文库,cas.org,CAS SciFinder-n / Formulus / Analytical Methods,1
+英文论文库,cell.com,Cell 系列期刊,1
+英文论文库,nii.ac.jp,CiNii 日本学术文献库,1
+英文论文库,taylorfrancis.com,CRCnetBASE / Taylor & Francis 电子书,1
+英文论文库,tandfonline.com,Taylor & Francis 科技期刊,1
+英文论文库,ebscohost.com,EBSCO 检索平台 (ASP/BSP/Newspaper),1
+英文论文库,engineeringvillage.com,EI Compendex / Inspec (Engineering Village),1
+英文论文库,emerald.com,Emerald 期刊与电子书,1
+英文论文库,espacenet.com,Espacenet 欧洲专利,1
+英文论文库,epo.org,欧洲专利局 (EPO/Espacenet),1
+英文论文库,global-sci.org,Global Science Press (GSP),1
+英文论文库,fiz-karlsruhe.de,ICSD 无机晶体结构数据库,1
+英文论文库,theiet.org,IET Ebooks (英国工程技术学会),1
+英文论文库,igi-global.com,IGI Global 电子期刊,1
+英文论文库,informs.org,INFORMS Online Journals,1
+英文论文库,iop.org,IOP 英国物理学会期刊,1
+英文论文库,jstor.org,JSTOR 期刊全文数据库,1
+英文论文库,mdpi.com,MDPI 开放获取期刊,1
+英文论文库,morganclaypool.com,Morgan & Claypool eBooks,1
+英文论文库,msiport.com,MSI Eureka 相结构数据库,1
+英文论文库,nature.com,Nature 周刊与系列期刊,1
+英文论文库,nowpublishers.com,Now Publishers (FnT),1
+英文论文库,proquest.com,ProQuest 博硕论文 / Technology Collection / NTIS,1
+英文论文库,rsc.org,RSC 英国皇家化学会期刊与电子书,1
+英文论文库,chemspider.com,RSC ChemSpider 化学结构数据库,1
+英文论文库,science.org,Science Magazine 科学在线,1
+英文论文库,scientific.net,Scientific.net 全文电子期刊,1
+英文论文库,scopus.com,Scopus 文献检索数据库,1
+英文论文库,scival.com,SciVal 科研分析平台,1
+英文论文库,wiley.com,Wiley Online Library 期刊与图书,1
+英文论文库,totalmateria.com,Total Materia 材料数据库,1
+英文论文库,frontiersin.org,Frontiers 前沿系列期刊,1
+英文论文库,oxfordjournals.org,牛津大学出版社期刊库,1
+英文论文库,oup.com,牛津大学出版社与学术专著 (OUP),1
+英文论文库,sagepub.com,SAGE 期刊,1
+英文论文库,scite.ai,Scite 学术引文数据库,1
+英文论文库,eiu.com,EIU 国别分析与预测数据库,1
+英文论文库,emis.com,EMIS 经济与行业数据库,1
+英文论文库,oarl.org.cn,国际开放获取期刊推荐名录 (OARL),1
+教育网 edu.cn,edu.cn,全国高校及科研院所域名（含 CADAL/CALIS/CSSCI）,1
+教育网 edu.cn,neu.edu.cn,东北大学校园网及图书馆,1
