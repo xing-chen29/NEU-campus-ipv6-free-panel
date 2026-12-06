@@ -14,11 +14,10 @@ All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/N
 ### Phase 2 — Server Health, Access-Stack Detection & Self-Hosted Direct Rules
 - **Server Health Monitor (`GET api/system`)**: Independent 5-second read-only endpoint (no `process_lock()`) reporting `sing-box` service status/uptime, CPU %, memory, and disk usage.
 - **Real-Time Access Stack**: Reuses existing `iptables-save` / `ip6tables-save` counters with a 60-second sliding window to display `IPv6`, `IPv4`, `双栈 v4+v6`, or `空闲` (with last-seen tooltip) per user.
-- **Self-Hosted Direct Rules (`custom-direct`)**:
-  - Read-only `GET /user/<token>/direct-rules` (no `process_lock()`) computing global `enabled_groups ∩ user direct_rule_groups`.
-  - Built-in presets (`cn_papers`, `en_papers`, `campus_common`, `custom`), eTLD+1 root domain normalization, `GET/PUT api/direct-rules` (64 KB body limit), and `PATCH api/users/<username>/direct-rules`.
+- **Inlined Direct Rules**:
+  - Direct rules are inlined directly as `- DOMAIN-SUFFIX,<domain>,DIRECT` into each user's subscription file (`campus` and `normal` modes), syncing whenever clients auto-update or manually refresh subscriptions with zero extra polling overhead (legacy `custom-direct` blocks are stripped cleanly; `GET /user/<token>/direct-rules` kept as backward-compat endpoint).
+  - Built-in presets (`cn_papers`, `en_papers`, `campus_common`, `custom`), eTLD+1 root domain normalization, `GET/PUT api/direct-rules` (64 KB body limit), and `PATCH api/users/<username>/direct-rules` (both immediately re-render user subscriptions).
   - Unified cross-group CSV (UTF-8 BOM) & JSON all-in-one export/import with optional full-overwrite mode.
-  - Idempotent injection of `custom-direct` rule-provider and `RULE-SET,custom-direct,DIRECT` for both `campus` and `normal` templates.
 
 ### Phase 3 — 30-Day Daily Traffic History & Quota Donut Card
 - **Daily Traffic Accounting**: Added `daily_usage` table (upserted only on positive deltas, 35-day retention pruned during `enforce_policy=True`, retained on user deletion for accurate server-wide totals).
@@ -26,5 +25,5 @@ All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/N
 - **Monthly Quota Donut Card**: Redesigned the bottom-left server quota card with a native SVG circular donut ring, UTC+8 countdown pill (`剩余 X 天重置`), and 4-row breakdown (`月总量上限`, `本月已用`, `上传 / 下载`, `当前剩余`).
 
 ### Installer, Compliance & Tests
-- Updated `sing-box.sh`: Nginx `/user/` regex includes `direct-rules`, `client_max_body_size 64k`, `custom-direct` template block, `SCRIPT_UPDATE_URL` pointed to `xing-chen29/VPS-management`, GPL-3.0 §5(a) header notices, and byte-identical base64 payloads.
+- Updated `sing-box.sh`: Nginx `/user/` regex includes `direct-rules`, `client_max_body_size 64k`, `SCRIPT_UPDATE_URL` pointed to `xing-chen29/VPS-management`, GPL-3.0 §5(a) header notices, and byte-identical base64 payloads.
 - Added `NOTICE`, `CHANGELOG.md`, and expanded `test_sb_user.py` to 23 unit tests.

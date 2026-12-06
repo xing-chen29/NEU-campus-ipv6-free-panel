@@ -187,8 +187,8 @@ rules:
             shell,
         )
         self.assertIn("client_max_body_size 64k;", shell)
-        self.assertIn("  custom-direct:\n", shell)
-        self.assertIn("  - RULE-SET,custom-direct,DIRECT\n", shell)
+        self.assertNotIn("  custom-direct:\n", shell)
+        self.assertNotIn("  - RULE-SET,custom-direct,DIRECT\n", shell)
         embedded_page = re.search(
             r"<< 'SB_USER_ADMIN_PAGE_B64'\n(.*?)\nSB_USER_ADMIN_PAGE_B64", shell, re.S
         )
@@ -1188,6 +1188,13 @@ rule-providers:
     url: https://example.invalid/direct.yaml
     path: ./ruleset/direct-whitelist.yaml
     interval: 300
+  custom-direct:
+    type: http
+    behavior: classical
+    format: yaml
+    url: "http://127.0.0.1:18081/user/old/direct-rules"
+    path: ./ruleset/custom-direct.yaml
+    interval: 300
   reject:
     type: http
     behavior: domain
@@ -1207,6 +1214,7 @@ proxy-groups:
     proxies: [REJECT, DIRECT]
 rules:
   - RULE-SET,direct-whitelist,DIRECT
+  - RULE-SET,custom-direct,DIRECT
   - RULE-SET,reject,🛑 全球拦截
   - MATCH,🆓 免流节点
 """
@@ -1214,23 +1222,27 @@ rules:
         with contextlib.closing(sb_user.connect()) as conn:
             sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
             sb_user.cmd_add(conn, argparse.Namespace(username="norm", quota_gb="10", sub_mode="normal"))
+            sb_user.save_direct_rules_config(conn, {
+                "enabled_groups": ["cn_papers", "custom"],
+                "disabled_domains": ["duxiu.com"],
+                "custom_entries": [
+                    {"group": "custom", "domain": "https://lib.neu.edu.cn/books", "label": "东大", "enabled": True}
+                ],
+            })
             sb_user.render_subscriptions(conn)
             sb_user.render_subscriptions(conn)
             for uname in ("admin", "norm"):
                 u = sb_user.get_user(conn, uname)
                 cfg = (sb_user.USERS_DIR / u["token"] / "clash-campus-free").read_text(encoding="utf-8")
-                expected_url = f"http://198.51.100.1:8443/user/{u['token']}/direct-rules"
-                self.assertEqual(cfg.count("  custom-direct:\n"), 1)
-                self.assertIn(f'url: "{expected_url}"', cfg)
-                self.assertEqual(cfg.count("RULE-SET,custom-direct,DIRECT"), 1)
+                self.assertNotIn("custom-direct:", cfg)
+                self.assertNotIn("RULE-SET,custom-direct,DIRECT", cfg)
+                self.assertEqual(cfg.count("  - DOMAIN-SUFFIX,cnki.net,DIRECT"), 1)
+                self.assertEqual(cfg.count("  - DOMAIN-SUFFIX,neu.edu.cn,DIRECT"), 1)
+                self.assertNotIn("DOMAIN-SUFFIX,duxiu.com,DIRECT", cfg)
                 self.assertLess(
-                    cfg.index("RULE-SET,custom-direct,DIRECT"),
+                    cfg.index("  - DOMAIN-SUFFIX,cnki.net,DIRECT"),
                     cfg.index("RULE-SET,reject,🛑 全球拦截"),
                 )
-                # Verify in-place URL replacement when template already has custom-direct
-                re_injected = sb_user.inject_custom_direct(cfg, expected_url)
-                self.assertEqual(re_injected.count("  custom-direct:\n"), 1)
-                self.assertEqual(re_injected.count("RULE-SET,custom-direct,DIRECT"), 1)
 
     def test_phase2_web_api_system_and_direct_rules(self):
         with contextlib.closing(sb_user.connect()) as conn:
@@ -1310,6 +1322,12 @@ rules:
                 updated_dr = json.load(resp)
             self.assertIn("cn_papers", updated_dr["enabled_groups"])
 
+            # Verify PUT api/direct-rules immediately re-rendered user subscriptions with inlined rules
+            alice_cfg_after_put = (sb_user.USERS_DIR / alice_token / "clash-campus-free").read_text(encoding="utf-8")
+            self.assertIn("  - DOMAIN-SUFFIX,cnki.net,DIRECT", alice_cfg_after_put)
+            self.assertIn("  - DOMAIN-SUFFIX,edu.cn,DIRECT", alice_cfg_after_put)
+            self.assertNotIn("custom-direct:", alice_cfg_after_put)
+
             # Restrict alice's direct_rule_groups to only ['cn_papers', 'custom'] (excludes campus_common)
             with request(
                 f"{admin_base}/api/users/alice/direct-rules",
@@ -1320,6 +1338,12 @@ rules:
                 self.assertEqual(resp.status, 200)
                 patch_res = json.load(resp)
             self.assertEqual(patch_res["direct_rule_groups"], ["cn_papers", "custom"])
+
+            # Verify PATCH api/users/alice/direct-rules immediately updated alice's subscription
+            alice_cfg_after_patch = (sb_user.USERS_DIR / alice_token / "clash-campus-free").read_text(encoding="utf-8")
+            self.assertIn("  - DOMAIN-SUFFIX,cnki.net,DIRECT", alice_cfg_after_patch)
+            self.assertIn("  - DOMAIN-SUFFIX,neu.edu.cn,DIRECT", alice_cfg_after_patch)
+            self.assertNotIn("  - DOMAIN-SUFFIX,edu.cn,DIRECT", alice_cfg_after_patch)
 
             # Verify GET /user/<alice>/direct-rules computes intersection and excludes disabled_domains
             with request(f"/user/{alice_token}/direct-rules") as resp:

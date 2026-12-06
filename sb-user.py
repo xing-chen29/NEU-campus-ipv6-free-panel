@@ -718,13 +718,21 @@ def save_direct_rules_config(
     return direct_rules_api_payload(conn)
 
 
-def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) -> str:
-    cfg = load_direct_rules_config(conn)
-    global_enabled = set(cfg["enabled_groups"])
-    user_groups_raw = row["direct_rule_groups"] if "direct_rule_groups" in row.keys() else DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
+def user_effective_direct_domains(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    cfg: dict[str, object] | None = None,
+) -> list[str]:
+    config = load_direct_rules_config(conn) if cfg is None else cfg
+    global_enabled = set(config["enabled_groups"])
+    user_groups_raw = (
+        row["direct_rule_groups"]
+        if "direct_rule_groups" in row.keys()
+        else DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
+    )
     user_enabled = set(parse_user_direct_rule_groups(user_groups_raw))
     active_groups = global_enabled & user_enabled
-    disabled_domains = set(cfg["disabled_domains"])
+    disabled_domains = set(config["disabled_domains"])
     domains: set[str] = set()
     for gid in active_groups:
         preset = DIRECT_RULE_PRESETS.get(gid)
@@ -734,12 +742,17 @@ def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) ->
             dom = item["domain"]
             if dom not in disabled_domains:
                 domains.add(dom)
-    for entry in cfg["custom_entries"]:
+    for entry in config["custom_entries"]:
         if entry["enabled"] and entry["group"] in active_groups:
             domains.add(entry["domain"])
+    return sorted(domains)
+
+
+def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) -> str:
+    domains = user_effective_direct_domains(conn, row)
     if not domains:
         return "payload: []\n"
-    return "payload:\n" + "\n".join(f"  - DOMAIN-SUFFIX,{d}" for d in sorted(domains)) + "\n"
+    return "payload:\n" + "\n".join(f"  - DOMAIN-SUFFIX,{d}" for d in domains) + "\n"
 
 
 def server_monthly_quota(conn: sqlite3.Connection) -> int:
@@ -1106,55 +1119,47 @@ def apply_normal_mode(config: str) -> str:
     return config
 
 
-def inject_custom_direct(config: str, direct_rules_url: str) -> str:
-    """Idempotently inject self-hosted custom-direct rule-provider and top rule."""
-    if re.search(r"(?m)^\s{2}custom-direct:\s*$", config):
+def inline_direct_rules(config: str, domains: list[str]) -> str:
+    """Strip any legacy custom-direct provider/rule and inline DOMAIN-SUFFIX direct rules."""
+    config = re.sub(
+        r"(?m)^[ \t]{2}custom-direct:[ \t]*\n(?:[ \t]{4,}.*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*RULE-SET,custom-direct,DIRECT[ \t]*\n?",
+        "",
+        config,
+    )
+    to_insert = [
+        f"  - DOMAIN-SUFFIX,{dom},DIRECT"
+        for dom in domains
+        if f"DOMAIN-SUFFIX,{dom},DIRECT" not in config
+    ]
+    if not to_insert:
+        return config
+    block = "\n".join(to_insert)
+    if re.search(r"(?m)^\s*-\s*RULE-SET,direct-whitelist,DIRECT\s*$", config):
         config = re.sub(
-            r"(?m)(^\s{2}custom-direct:\s*(?:\n(?!\s{0,2}\S).*)*?\n\s{4}url:\s*).*$",
-            lambda match: f"{match.group(1)}{yaml_quote(direct_rules_url)}",
+            r"(?m)^(\s*-\s*RULE-SET,direct-whitelist,DIRECT[ \t]*)$",
+            lambda match: f"{match.group(1)}\n{block}",
+            config,
+            count=1,
+        )
+    elif re.search(r"(?m)^\s*-\s*PROCESS-NAME,Weixin\.exe,💬 QQ/微信分流\s*$", config):
+        config = re.sub(
+            r"(?m)^(\s*-\s*PROCESS-NAME,Weixin\.exe,💬 QQ/微信分流[ \t]*)$",
+            lambda match: f"{match.group(1)}\n{block}",
             config,
             count=1,
         )
     else:
-        provider_block = (
-            "  custom-direct:\n"
-            "    type: http\n"
-            "    behavior: classical\n"
-            "    format: yaml\n"
-            f"    url: {yaml_quote(direct_rules_url)}\n"
-            "    path: ./ruleset/custom-direct.yaml\n"
-            "    interval: 300"
+        config, _ = re.subn(
+            r"(?m)^rules:[ \t]*$",
+            lambda _match: f"rules:\n{block}",
+            config,
+            count=1,
         )
-        if re.search(r"(?m)^rule-providers:[ \t]*$", config):
-            config, _ = re.subn(
-                r"(?m)^proxies:[ \t]*$",
-                f"{provider_block}\nproxies:",
-                config,
-                count=1,
-            )
-        else:
-            config, _ = re.subn(
-                r"(?m)^proxies:[ \t]*$",
-                f"rule-providers:\n{provider_block}\n\nproxies:",
-                config,
-                count=1,
-            )
-
-    if "RULE-SET,custom-direct,DIRECT" not in config:
-        if re.search(r"(?m)^\s*-\s*RULE-SET,direct-whitelist,DIRECT\s*$", config):
-            config = re.sub(
-                r"(?m)^(\s*-\s*RULE-SET,direct-whitelist,DIRECT[ \t]*)$",
-                r"\1\n  - RULE-SET,custom-direct,DIRECT",
-                config,
-                count=1,
-            )
-        else:
-            config, _ = re.subn(
-                r"(?m)^rules:[ \t]*$",
-                "rules:\n  - RULE-SET,custom-direct,DIRECT",
-                config,
-                count=1,
-            )
     return config
 
 
@@ -1167,6 +1172,7 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
     base_url = subscription_base_url()
     everyone = all_users(conn)
     monthly_quota = server_monthly_quota(conn)
+    direct_rules_cfg = load_direct_rules_config(conn)
     USERS_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(USERS_DIR, 0o700)
     valid_tokens = {row["token"] for row in everyone}
@@ -1180,7 +1186,6 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
         user_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(user_dir, 0o700)
         provider_url = f"{base_url}/user/{row['token']}/proxies"
-        direct_rules_url = f"{base_url}/user/{row['token']}/direct-rules"
         config = re.sub(
             r"(?m)^(\s*url:\s*)\S+/proxies\s*$",
             lambda match: f"{match.group(1)}{provider_url}",
@@ -1192,7 +1197,8 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
             config = apply_normal_mode(config)
         else:
             config = apply_campus_mode(config)
-        config = inject_custom_direct(config, direct_rules_url)
+        direct_domains = user_effective_direct_domains(conn, row, direct_rules_cfg)
+        config = inline_direct_rules(config, direct_domains)
         config = add_usage_proxy_group(config, row, everyone, monthly_quota)
         proxies = "proxies:\n" + "\n".join(user_proxy_lines(row, everyone)) + "\n"
         atomic_write(user_dir / "clash-campus-free", config)
@@ -2392,6 +2398,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             data = self._json_body()
             with self._admin_connection(token) as (conn, _admin):
                 payload = save_direct_rules_config(conn, data)
+                render_subscriptions(conn)
             self._send_json(200, payload)
             return
 
@@ -2502,6 +2509,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     (json.dumps(groups, separators=(",", ":")), now_iso(), row["id"]),
                 )
                 conn.commit()
+                render_subscriptions(conn)
             self._send_json(200, {"ok": True, "username": username, "direct_rule_groups": groups})
             return
 
