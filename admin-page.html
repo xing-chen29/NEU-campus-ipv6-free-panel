@@ -2026,21 +2026,41 @@
       $('#c-exp-clear').addEventListener('click', () => { $('#c-exp').value = ''; closeDatePicker(); });
       $('#create-form').addEventListener('submit', async e => {
         e.preventDefault();
+        if (state.busy) return;
         const username = $('#c-username').value.trim();
         const expiresAt = $('#c-exp').value.trim();
         if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
           toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
           return;
         }
-        const payload = {
-          username,
-          quota_gb: Number($('#c-quota').value),
-          note: $('#c-note').value.trim(),
-          expires_at: expiresAt,
-          sub_mode: $('#c-mode').value
-        };
-        const res = await mutate('/users', 'POST', payload, `用户 ${username} 已创建`);
-        if (res) createDialog.close();
+        const submitBtn = $('#c-submit');
+        const oldText = submitBtn.textContent;
+        submitBtn.disabled = true;
+        submitBtn.textContent = '创建中…';
+        try {
+          const payload = {
+            username,
+            quota_gb: Number($('#c-quota').value),
+            note: $('#c-note').value.trim(),
+            expires_at: expiresAt,
+            sub_mode: $('#c-mode').value
+          };
+          state.busy = true;
+          const res = await request('/users', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+          });
+          if (createDialog.open) createDialog.close();
+          toast(`用户 ${username} 已创建`);
+          await load(true);
+          void res;
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          state.busy = false;
+          submitBtn.disabled = false;
+          submitBtn.textContent = oldText;
+        }
       });
 
       /* Dialog close buttons */
