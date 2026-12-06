@@ -160,6 +160,46 @@ sb-user list
 
 确认输出中 `sing-box` 和 `sb-user-web.service` 都是 **`active (running)`**。如果发现 `sb-user-web.service` 仍显示 `inactive (dead)`，直接补跑一条 `systemctl enable --now sb-user-web.service` 即可拉起。以后在 VPS 上执行 `sb` 菜单在线升级也会自动拉取本仓库最新版。
 
+#### 进阶：仅更新控制台与管理器（5 秒热更新，不断开代理连接）
+
+如果只需要更新 `sb-user.py`、`admin-page.html` 与 `/admin` 路由（不想重新跑整套 `--UPGRADE`，或刚推完代码遇到 `raw.githubusercontent.com` 5 分钟 CDN 缓存导致 `sb-user login-url` 提示 `invalid choice`），可直接执行原地热更新（把 URL 中的 `main` 换成具体 commit 号可立即绕过 GitHub Raw 缓存）：
+
+```bash
+# 1. 拉取最新 sb-user.py 和 admin-page.html（刚提交 5 分钟内可把 main 换成最新 commit 号绕过 CDN 缓存）
+wget --no-check-certificate -O /etc/sing-box/sb-user.py \
+  "https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sb-user.py" \
+  && chmod 700 /etc/sing-box/sb-user.py
+wget --no-check-certificate -O /etc/sing-box/admin-page.html \
+  "https://raw.githubusercontent.com/xing-chen29/VPS-management/main/admin-page.html"
+
+# 2. 若 nginx.conf 尚未放行 /admin 路由，自动补齐并重载独立 Nginx
+grep -q '/admin' /etc/sing-box/nginx.conf || python3 -c '
+p = "/etc/sing-box/nginx.conf"
+s = open(p, encoding="utf-8").read()
+block = """    location ~ "^/admin(?:/(?:login/[a-f0-9]{64}|api(?:/.*)?))?/?$" {
+      access_log off;
+      client_max_body_size 64k;
+      proxy_pass http://127.0.0.1:18081;
+      proxy_http_version 1.1;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_set_header X-Forwarded-Proto $scheme;
+      proxy_redirect off;
+    }
+"""
+idx = s.rfind("  }\n}")
+assert idx != -1, "nginx.conf format unexpected"
+open(p, "w", encoding="utf-8").write(s[:idx] + block + s[idx:])
+'
+nginx -t -c /etc/sing-box/nginx.conf && nginx -s reload -c /etc/sing-box/nginx.conf
+
+# 3. 重启网页服务并生成一次性登录链接
+systemctl enable --now sb-user-web.service
+systemctl restart sb-user-web.service
+sb-user login-url
+```
+
 ---
 
 ## 四、新版管理控制台使用指南
