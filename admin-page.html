@@ -402,8 +402,53 @@
       width: min(440px, calc(100% - 28px)); padding: 0;
       border: 1px solid var(--line); border-radius: 18px;
       background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg);
+      position: fixed; overflow: hidden;
+      transition: opacity .2s ease, transform .2s ease;
     }
-    dialog::backdrop { background: rgba(0,0,0,.36); backdrop-filter: blur(2px); }
+    dialog.dlg-closing { opacity: 0; transform: scale(.96); pointer-events: none; }
+    dialog.dlg-shake, .drawer.dlg-shake { animation: dlgShake .32s ease; }
+    @keyframes dlgShake {
+      0%,100% { transform: translateX(0); }
+      20%,60% { transform: translateX(-6px); }
+      40%,80% { transform: translateX(6px); }
+    }
+    dialog::backdrop { background: rgba(0,0,0,.36); backdrop-filter: blur(2px); transition: opacity .2s ease; }
+    dialog.dlg-closing::backdrop { opacity: 0; }
+
+    /* Frosted Async Action Overlay inside Dialogs / Drawer */
+    .async-overlay {
+      position: absolute; inset: 0; z-index: 30;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      padding: 24px; text-align: center;
+      background: rgba(255, 255, 255, .86);
+      backdrop-filter: blur(6px);
+      -webkit-backdrop-filter: blur(6px);
+      border-radius: inherit;
+      opacity: 0; transition: opacity .18s ease;
+    }
+    [data-theme="dark"] .async-overlay { background: rgba(24, 24, 27, .86); }
+    .async-overlay.show { opacity: 1; }
+    .async-spinner {
+      width: 38px; height: 38px; border-radius: 50%;
+      border: 3px solid var(--line); border-top-color: var(--accent);
+      animation: asyncSpin .75s linear infinite;
+    }
+    @keyframes asyncSpin { to { transform: rotate(360deg); } }
+    .async-check {
+      width: 44px; height: 44px; border-radius: 50%;
+      display: grid; place-items: center;
+      background: var(--good-soft); color: var(--good);
+      animation: asyncPop .24s cubic-bezier(.22, 1, .36, 1);
+    }
+    @keyframes asyncPop { 0% { transform: scale(.65); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+    .async-check svg { width: 24px; height: 24px; }
+    .async-check path {
+      stroke-dasharray: 36; stroke-dashoffset: 36;
+      animation: asyncDraw .28s .06s ease forwards;
+    }
+    @keyframes asyncDraw { to { stroke-dashoffset: 0; } }
+    .async-title { font-size: 15px; font-weight: 650; color: var(--text); }
+    .async-sub { font-size: 12px; color: var(--muted); }
     .dialog-body { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
     .dialog-title { margin: 0; font-size: 17px; font-weight: 700; }
     .dialog-copy { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
@@ -1588,6 +1633,44 @@
         }
       }
 
+      const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+      async function smoothCloseDialog(dlg) {
+        if (!dlg || !dlg.open) return;
+        dlg.classList.add('dlg-closing');
+        await sleep(190);
+        dlg.classList.remove('dlg-closing');
+        if (dlg.open) dlg.close();
+      }
+
+      function showAsyncOverlay(container, title, sub = '') {
+        if (!container) return null;
+        const old = container.querySelector(':scope > .async-overlay');
+        if (old) old.remove();
+        const el = document.createElement('div');
+        el.className = 'async-overlay';
+        el.setAttribute('aria-live', 'polite');
+        el.innerHTML = `<div class="async-spinner" aria-hidden="true"></div><div class="async-title">${escapeHtml(title)}</div>${sub ? `<div class="async-sub">${escapeHtml(sub)}</div>` : ''}`;
+        container.appendChild(el);
+        requestAnimationFrame(() => el.classList.add('show'));
+        return el;
+      }
+
+      function markOverlaySuccess(overlayEl, title, sub = '') {
+        if (!overlayEl) return;
+        overlayEl.innerHTML = `<div class="async-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div><div class="async-title">${escapeHtml(title)}</div>${sub ? `<div class="async-sub">${escapeHtml(sub)}</div>` : ''}`;
+      }
+
+      function removeAsyncOverlay(overlayEl, container, shake = false) {
+        if (overlayEl) overlayEl.remove();
+        if (shake && container) {
+          container.classList.remove('dlg-shake');
+          void container.offsetWidth;
+          container.classList.add('dlg-shake');
+          setTimeout(() => container.classList.remove('dlg-shake'), 350);
+        }
+      }
+
       async function mutate(path, method, body, successMsg, opts = {}) {
         if (state.busy) return null;
         state.busy = true;
@@ -1597,19 +1680,28 @@
           btn.disabled = true;
           if (opts.loadingText) btn.textContent = opts.loadingText;
         }
+        const overlay = opts.overlayContainer
+          ? showAsyncOverlay(opts.overlayContainer, opts.loadingTitle || opts.loadingText || '处理中…', opts.loadingSub || '')
+          : null;
         try {
           const res = await request(path, {
             method,
             body: body === undefined ? undefined : JSON.stringify(body)
           });
           const result = res || { ok: true };
+          if (overlay) {
+            markOverlaySuccess(overlay, opts.successTitle || '操作完成', opts.successSub || '');
+            await sleep(450);
+          }
           if (typeof opts.onSuccess === 'function') {
             await opts.onSuccess(result);
           }
+          removeAsyncOverlay(overlay, opts.overlayContainer, false);
           if (successMsg) toast(successMsg);
           await load(true);
           return result;
         } catch (err) {
+          removeAsyncOverlay(overlay, opts.overlayContainer, true);
           toast(err.message, true);
           return null;
         } finally {
@@ -1893,15 +1985,21 @@
       });
 
       createDialog.addEventListener('cancel', e => {
+        if (state.busy) { e.preventDefault(); return; }
         if (dp.open) {
           e.preventDefault();
           closeDatePicker();
         }
       });
+      [deleteDialog, resetDialog].forEach(dlg => {
+        dlg.addEventListener('cancel', e => {
+          if (state.busy) e.preventDefault();
+        });
+      });
       createDialog.addEventListener('close', closeDatePicker);
 
-      drawerMask.addEventListener('click', closeDrawer);
-      $('#d-close').addEventListener('click', closeDrawer);
+      drawerMask.addEventListener('click', () => { if (!state.busy) closeDrawer(); });
+      $('#d-close').addEventListener('click', () => { if (!state.busy) closeDrawer(); });
       $('#d-exp-clear').addEventListener('click', () => { $('#d-exp').value = ''; closeDatePicker(); });
       document.addEventListener('keydown', e => {
         if (e.key === 'Escape') {
@@ -1939,6 +2037,10 @@
           {
             btn: $('#d-save'),
             loadingText: '保存中…',
+            overlayContainer: drawerEl,
+            loadingTitle: '正在保存资料…',
+            loadingSub: '正在写入数据库并更新用户订阅',
+            successTitle: '资料已保存',
             onSuccess: () => closeDrawer()
           }
         );
@@ -1982,8 +2084,12 @@
           {
             btn: $('#reset-confirm'),
             loadingText: '重置中…',
+            overlayContainer: resetDialog,
+            loadingTitle: '正在重置凭据…',
+            loadingSub: '正在轮换订阅令牌与节点密码',
+            successTitle: '凭据已重置',
             onSuccess: async res => {
-              if (resetDialog.open) resetDialog.close();
+              await smoothCloseDialog(resetDialog);
               state.resetResultUrl = res.subscription || '';
               $('#reset-result-copy').textContent = `已重置 ${username} 的订阅地址与节点密码，旧凭证已立即失效。`;
               $('#reset-result-url').textContent = state.resetResultUrl;
@@ -2020,8 +2126,12 @@
           {
             btn: $('#delete-confirm'),
             loadingText: '删除中…',
-            onSuccess: () => {
-              if (deleteDialog.open) deleteDialog.close();
+            overlayContainer: deleteDialog,
+            loadingTitle: `正在删除 ${username}…`,
+            loadingSub: '正在清理数据库记录并回收端口',
+            successTitle: '用户已删除',
+            onSuccess: async () => {
+              await smoothCloseDialog(deleteDialog);
               closeDrawer();
             }
           }
@@ -2056,41 +2166,36 @@
       $('#c-exp-clear').addEventListener('click', () => { $('#c-exp').value = ''; closeDatePicker(); });
       $('#create-form').addEventListener('submit', async e => {
         e.preventDefault();
-        if (state.busy) return;
         const username = $('#c-username').value.trim();
         const expiresAt = $('#c-exp').value.trim();
         if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
           toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
           return;
         }
-        const submitBtn = $('#c-submit');
-        const oldText = submitBtn.textContent;
-        submitBtn.disabled = true;
-        submitBtn.textContent = '创建中…';
-        try {
-          const payload = {
-            username,
-            quota_gb: Number($('#c-quota').value),
-            note: $('#c-note').value.trim(),
-            expires_at: expiresAt,
-            sub_mode: $('#c-mode').value
-          };
-          state.busy = true;
-          const res = await request('/users', {
-            method: 'POST',
-            body: JSON.stringify(payload)
-          });
-          if (createDialog.open) createDialog.close();
-          toast(`用户 ${username} 已创建`);
-          await load(true);
-          void res;
-        } catch (err) {
-          toast(err.message, true);
-        } finally {
-          state.busy = false;
-          submitBtn.disabled = false;
-          submitBtn.textContent = oldText;
-        }
+        const payload = {
+          username,
+          quota_gb: Number($('#c-quota').value),
+          note: $('#c-note').value.trim(),
+          expires_at: expiresAt,
+          sub_mode: $('#c-mode').value
+        };
+        await mutate(
+          '/users',
+          'POST',
+          payload,
+          `用户 ${username} 已创建`,
+          {
+            btn: $('#c-submit'),
+            loadingText: '创建中…',
+            overlayContainer: createDialog,
+            loadingTitle: `正在创建 ${username}…`,
+            loadingSub: '正在写入数据库并生成双协议节点与订阅',
+            successTitle: '用户已创建',
+            onSuccess: async () => {
+              await smoothCloseDialog(createDialog);
+            }
+          }
+        );
       });
 
       /* Dialog close buttons */
