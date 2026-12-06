@@ -996,13 +996,20 @@ rules:
 
             self.assertNotIn("💬 QQ/微信分流", normal_cfg)
             self.assertNotIn("PROCESS-NAME,QQ.exe", normal_cfg)
+            self.assertNotIn("仅IPv6节点:", normal_cfg)
+            self.assertNotIn("🆓 免流节点", normal_cfg)
+            self.assertIn('name: "📊 整体流量检测"', normal_cfg)
+            self.assertIn("name: 🚀 节点选择", normal_cfg)
+            self.assertIn("proxies: ['♻️ 自动选择', DIRECT]", normal_cfg)
+            self.assertIn("name: ♻️ 自动选择", normal_cfg)
+            self.assertIn("name: 🛑 全球拦截", normal_cfg)
             self.assertIn("use: ['所有节点']", normal_cfg)
             self.assertNotIn("use: ['仅IPv6节点']", normal_cfg)
             self.assertIn("RULE-SET,direct-whitelist,DIRECT", normal_cfg)
             self.assertIn("RULE-SET,reject,🛑 全球拦截", normal_cfg)
             self.assertIn("GEOSITE,cn,DIRECT", normal_cfg)
             self.assertIn("GEOIP,CN,DIRECT", normal_cfg)
-            self.assertIn("MATCH,🆓 免流节点", normal_cfg)
+            self.assertIn("MATCH,🚀 节点选择", normal_cfg)
 
     def test_subscription_userinfo_expire_header(self):
         with contextlib.closing(sb_user.connect()) as conn:
@@ -1165,6 +1172,30 @@ rules:
                 self.assertEqual(resp.status, 200)
                 expected_ts = sb_user.expires_at_unix_ts(future_day)
                 self.assertIn(f"; expire={expected_ts}", resp.headers["Subscription-Userinfo"])
+                cd_campus = resp.headers.get("Content-Disposition", "")
+                self.assertIn('filename="campus-free.yaml"', cd_campus)
+                self.assertIn("filename*=UTF-8''%E6%A0%A1%E5%9B%AD%E5%85%8D%E6%B5%81.yaml", cd_campus)
+
+            with request(f"/user/{rm_after['token']}/proxies") as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIsNone(resp.headers.get("Content-Disposition"))
+
+            with request(
+                f"{admin_base}/api/users/roommate/profile",
+                "PATCH",
+                {"sub_mode": "normal"},
+                write_headers,
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+
+            with request(f"/user/{rm_after['token']}/clash-campus-free") as resp:
+                self.assertEqual(resp.status, 200)
+                cd_normal = resp.headers.get("Content-Disposition", "")
+                self.assertIn('filename="normal-proxy.yaml"', cd_normal)
+                self.assertIn("filename*=UTF-8''%E5%B8%B8%E8%A7%84%E4%BB%A3%E7%90%86.yaml", cd_normal)
+                body_normal = resp.read().decode("utf-8")
+                self.assertNotIn("🆓 免流节点", body_normal)
+                self.assertIn("MATCH,🚀 节点选择", body_normal)
         finally:
             server.shutdown()
             server.server_close()

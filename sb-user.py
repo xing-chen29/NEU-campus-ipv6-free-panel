@@ -985,6 +985,19 @@ def subscription_userinfo_header(row: sqlite3.Row, everyone: list[sqlite3.Row], 
     return header
 
 
+def subscription_content_disposition(row: sqlite3.Row) -> str:
+    """Return RFC 5987 Content-Disposition filename so Clash clients show mode-specific names."""
+    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
+    if sub_mode == "normal":
+        ascii_name = "normal-proxy.yaml"
+        utf8_name = "常规代理.yaml"
+    else:
+        ascii_name = "campus-free.yaml"
+        utf8_name = "校园免流.yaml"
+    encoded = urllib.parse.quote(utf8_name, safe="")
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
+
+
 def usage_status(row: sqlite3.Row, *, compact: bool = False) -> str:
     used = row["upload_bytes"] + row["download_bytes"]
     if not row["enabled"]:
@@ -1250,24 +1263,50 @@ def apply_campus_mode(config: str) -> str:
 
 
 def apply_normal_mode(config: str) -> str:
-    """Render dynamic normal split-routing config from the base template."""
-    # Allow auto-select group to test both IPv4 and IPv6 nodes.
+    """Render dynamic normal split-routing config with simplified 4-group layout."""
+    # Remove unused IPv6-only proxy provider in normal mode.
     config = re.sub(
-        r"(?m)(^\s*-\s*name:\s*['\"]?♻️ 自动选择['\"]?(?:\n(?!\s*-\s*name:).*)*?\n\s*use:\s*)\['仅IPv6节点'\]",
-        r"\1['所有节点']",
+        r"(?m)^[ \t]{2}仅IPv6节点:[ \t]*\n(?:(?:[ \t]{4,}.*|[ \t]*)\n)*",
+        "",
+        config,
+    )
+    normal_groups = (
+        "proxy-groups:\n"
+        "  - name: 🚀 节点选择\n"
+        "    type: select\n"
+        "    proxies: ['♻️ 自动选择', DIRECT]\n"
+        "    use: ['所有节点']\n"
+        "\n"
+        "  - name: ♻️ 自动选择\n"
+        "    type: url-test\n"
+        "    url: https://www.gstatic.com/generate_204\n"
+        "    interval: 300\n"
+        "    tolerance: 50\n"
+        "    use: ['所有节点']\n"
+        "\n"
+        "  - name: 🛑 全球拦截\n"
+        "    type: select\n"
+        "    proxies: [REJECT, DIRECT]\n"
+        "\n"
+    )
+    config, replaced_groups = re.subn(
+        r"(?ms)^proxy-groups:[ \t]*\n.*?(?=^[A-Za-z0-9_-]+:[ \t]*(?:\n|$))",
+        normal_groups,
         config,
         count=1,
     )
+    if replaced_groups == 0:
+        config, _ = re.subn(
+            r"(?ms)^proxy-groups:[ \t]*(?:\n.*)?$",
+            normal_groups,
+            config,
+            count=1,
+        )
     normal_rules: list[str] = []
     if re.search(r"(?m)^\s{2}direct-whitelist:\s*$", config):
         normal_rules.append("  - RULE-SET,direct-whitelist,DIRECT")
     if re.search(r"(?m)^\s{2}reject:\s*$", config):
-        reject_target = (
-            "🛑 全球拦截"
-            if re.search(r"(?m)^\s*-\s*name:\s*['\"]?🛑 全球拦截['\"]?\s*$", config)
-            else "REJECT"
-        )
-        normal_rules.append(f"  - RULE-SET,reject,{reject_target}")
+        normal_rules.append("  - RULE-SET,reject,🛑 全球拦截")
     normal_rules.extend([
         "  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
         "  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
@@ -1278,13 +1317,8 @@ def apply_normal_mode(config: str) -> str:
         "  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
         "  - GEOSITE,cn,DIRECT",
         "  - GEOIP,CN,DIRECT",
+        "  - MATCH,🚀 节点选择",
     ])
-    if re.search(r"(?m)^\s*-\s*name:\s*['\"]?🆓 免流节点['\"]?\s*$", config):
-        match_target = "🆓 免流节点"
-    else:
-        existing_match = re.search(r"(?m)^\s*-\s*MATCH,([^\s#]+)", config)
-        match_target = existing_match.group(1) if existing_match else "🆓 免流节点"
-    normal_rules.append(f"  - MATCH,{match_target}")
     rules_block = "rules:\n" + "\n".join(normal_rules) + "\n"
     config, _ = re.subn(r"(?ms)^rules:[ \t]*(?:\n.*)?$", rules_block, config, count=1)
     return config
@@ -2678,16 +2712,19 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     target = USERS_DIR / token / resource
                     if not target.is_file():
                         raise WebRequestError(404, "订阅文件不存在，请运行 sb-user render。")
+                    headers = {
+                        "Subscription-Userinfo": subscription_userinfo_header(
+                            row, everyone, monthly_quota
+                        ),
+                        "Profile-Update-Interval": "1",
+                    }
+                    if resource == "clash-campus-free":
+                        headers["Content-Disposition"] = subscription_content_disposition(row)
                     self._send_bytes(
                         200,
                         target.read_bytes(),
                         "text/yaml; charset=utf-8",
-                        {
-                            "Subscription-Userinfo": subscription_userinfo_header(
-                                row, everyone, monthly_quota
-                            ),
-                            "Profile-Update-Interval": "1",
-                        },
+                        headers,
                     )
             return
 
