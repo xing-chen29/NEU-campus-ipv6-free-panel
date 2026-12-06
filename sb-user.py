@@ -31,6 +31,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -1669,12 +1670,14 @@ def collect_usage(
         render_subscriptions(conn)
 
 
-def validate_and_reload() -> None:
+_reload_local = threading.local()
+_reload_timer_lock = threading.Lock()
+_reload_timer: threading.Timer | None = None
+
+
+def reload_sing_box() -> None:
     if DRY_RUN:
         return
-    result = run([str(SING_BOX), "check", "-C", str(CONF_DIR)], check=False, capture=True)
-    if result.returncode != 0:
-        raise ManagerError(f"sing-box 配置检查失败：\n{result.stderr.strip()}")
     if command_exists("systemctl"):
         result = run(["systemctl", "reload", "sing-box"], check=False)
         if result.returncode != 0:
@@ -1683,6 +1686,49 @@ def validate_and_reload() -> None:
         result = run(["rc-service", "sing-box", "reload"], check=False)
         if result.returncode != 0:
             run(["rc-service", "sing-box", "restart"])
+
+
+def schedule_deferred_sing_box_reload(delay_seconds: float = 0.35) -> None:
+    """Reload sing-box shortly after HTTP response finishes flushing.
+
+    When an administrator accesses the web console through the VPS's own proxy,
+    reloading sing-box synchronously inside a write handler drops the in-flight
+    HTTP response and causes the browser/proxy to transparently replay POST/DELETE
+    requests (manifesting as spurious 409/404 errors).
+    """
+    global _reload_timer
+    if DRY_RUN:
+        return
+
+    def _run_reload() -> None:
+        global _reload_timer
+        with _reload_timer_lock:
+            _reload_timer = None
+        try:
+            with process_lock():
+                reload_sing_box()
+        except Exception:
+            pass
+
+    with _reload_timer_lock:
+        if _reload_timer is not None:
+            _reload_timer.cancel()
+        timer = threading.Timer(delay_seconds, _run_reload)
+        timer.daemon = True
+        _reload_timer = timer
+        timer.start()
+
+
+def validate_and_reload() -> None:
+    if DRY_RUN:
+        return
+    result = run([str(SING_BOX), "check", "-C", str(CONF_DIR)], check=False, capture=True)
+    if result.returncode != 0:
+        raise ManagerError(f"sing-box 配置检查失败：\n{result.stderr.strip()}")
+    if getattr(_reload_local, "defer", False):
+        _reload_local.pending = True
+        return
+    reload_sing_box()
 
 
 def apply_runtime(conn: sqlite3.Connection, removed_ports: list[int] | None = None) -> None:
@@ -2760,6 +2806,8 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         raise WebRequestError(404, "页面或接口不存在。")
 
     def _handle(self) -> None:
+        _reload_local.defer = True
+        _reload_local.pending = False
         try:
             self._dispatch()
         except WebRequestError as exc:
@@ -2768,6 +2816,12 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._error(400, str(exc))
         except (OSError, sqlite3.Error, subprocess.SubprocessError):
             self._error(500, "服务器处理请求失败。请查看 sb-user-web 服务日志。")
+        finally:
+            pending = bool(getattr(_reload_local, "pending", False))
+            _reload_local.defer = False
+            _reload_local.pending = False
+            if pending:
+                schedule_deferred_sing_box_reload()
 
     do_GET = _handle
     do_POST = _handle
