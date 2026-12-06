@@ -986,14 +986,14 @@ def subscription_userinfo_header(row: sqlite3.Row, everyone: list[sqlite3.Row], 
 
 
 def subscription_content_disposition(row: sqlite3.Row) -> str:
-    """Return RFC 5987 Content-Disposition filename so Clash clients show mode-specific names."""
+    """Return RFC 5987 Content-Disposition filename so Clash clients show clean mode-specific names."""
     sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
     if sub_mode == "normal":
-        ascii_name = "normal-proxy.yaml"
-        utf8_name = "常规代理.yaml"
+        ascii_name = "normal-proxy"
+        utf8_name = "常规代理"
     else:
-        ascii_name = "campus-free.yaml"
-        utf8_name = "校园免流.yaml"
+        ascii_name = "campus-free"
+        utf8_name = "校园免流"
     encoded = urllib.parse.quote(utf8_name, safe="")
     return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
 
@@ -1279,9 +1279,10 @@ def apply_normal_mode(config: str) -> str:
         "\n"
         "  - name: ♻️ 自动选择\n"
         "    type: url-test\n"
-        "    url: https://www.gstatic.com/generate_204\n"
+        "    url: http://www.gstatic.com/generate_204\n"
         "    interval: 300\n"
         "    tolerance: 50\n"
+        "    lazy: false\n"
         "    use: ['所有节点']\n"
         "\n"
         "  - name: 🛑 全球拦截\n"
