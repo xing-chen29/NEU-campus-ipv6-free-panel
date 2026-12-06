@@ -1643,22 +1643,24 @@
         if (dlg.open) dlg.close();
       }
 
-      function showAsyncOverlay(container, title, sub = '') {
+      function showAsyncOverlay(container) {
         if (!container) return null;
         const old = container.querySelector(':scope > .async-overlay');
         if (old) old.remove();
         const el = document.createElement('div');
         el.className = 'async-overlay';
         el.setAttribute('aria-live', 'polite');
-        el.innerHTML = `<div class="async-spinner" aria-hidden="true"></div><div class="async-title">${escapeHtml(title)}</div>${sub ? `<div class="async-sub">${escapeHtml(sub)}</div>` : ''}`;
+        el.setAttribute('aria-busy', 'true');
+        el.innerHTML = '<div class="async-spinner" aria-label="处理中"></div>';
         container.appendChild(el);
         requestAnimationFrame(() => el.classList.add('show'));
         return el;
       }
 
-      function markOverlaySuccess(overlayEl, title, sub = '') {
+      function markOverlaySuccess(overlayEl) {
         if (!overlayEl) return;
-        overlayEl.innerHTML = `<div class="async-check" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div><div class="async-title">${escapeHtml(title)}</div>${sub ? `<div class="async-sub">${escapeHtml(sub)}</div>` : ''}`;
+        overlayEl.setAttribute('aria-busy', 'false');
+        overlayEl.innerHTML = '<div class="async-check" aria-label="已完成"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>';
       }
 
       function removeAsyncOverlay(overlayEl, container, shake = false) {
