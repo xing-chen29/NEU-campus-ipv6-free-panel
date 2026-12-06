@@ -593,6 +593,40 @@
     .grp-pill:hover { border-color: var(--accent); color: var(--text); }
     .grp-pill.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
     .grp-pill.global-off { opacity: .52; border-style: dashed; }
+    .dr-global-check {
+      padding: 11px 13px; border-radius: 12px; border: 1px solid var(--line);
+      background: var(--surface); display: flex; flex-direction: column; gap: 8px;
+    }
+    .dr-global-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .dr-global-stats { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; font-variant-numeric: tabular-nums; }
+    .dr-batch-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 9px 12px; border-radius: 11px; border: 1px solid var(--line); background: var(--surface-2);
+    }
+    .dr-batch-stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+    .dr-stat-ok { color: var(--good); font-weight: 650; }
+    .dr-stat-fail { color: var(--danger); font-weight: 650; }
+    .dr-status {
+      display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+      font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap;
+    }
+    .dr-mark-ok {
+      display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%;
+      background: var(--good-soft); color: var(--good); font-size: 11px; line-height: 1;
+    }
+    .dr-mark-fail {
+      display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%;
+      background: var(--danger-soft); color: var(--danger); font-size: 11px; line-height: 1;
+    }
+    .dr-lat { padding: 1px 6px; border-radius: 99px; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .dr-lat.fast { background: var(--good-soft); color: var(--good); }
+    .dr-lat.mid { background: var(--warn-soft); color: var(--warn); }
+    .dr-lat.slow { background: var(--danger-soft); color: var(--danger); }
+    .dr-mini-spin {
+      display: inline-block; width: 13px; height: 13px; border-radius: 50%;
+      border: 2px solid var(--line); border-top-color: var(--accent);
+      animation: asyncSpin .7s linear infinite; vertical-align: middle;
+    }
     .imp-box { padding: 9px 11px; border-radius: 10px; background: var(--surface-2); font-size: 12px; }
 
     @media (max-width: 920px) {
@@ -1019,6 +1053,8 @@
         drLoaded: false,
         drLoading: false,
         drSaving: false,
+        drChecking: false,
+        drChecks: {},
         drActiveCat: 'cn_papers',
         drData: {
           presets: {},
@@ -2460,6 +2496,91 @@
         }
       }
 
+      function latencyClass(ms) {
+        if (ms === null || ms === undefined) return 'fast';
+        if (ms < 150) return 'fast';
+        if (ms <= 400) return 'mid';
+        return 'slow';
+      }
+
+      function renderDomainCheckBadge(domain) {
+        const res = state.drChecks[domain];
+        if (!res) return '';
+        if (res.ok) {
+          const latHtml = res.status === 'suffix'
+            ? '<span class="dr-lat fast">后缀</span>'
+            : (typeof res.latency_ms === 'number'
+              ? `<span class="dr-lat ${latencyClass(res.latency_ms)}">${res.latency_ms}ms</span>`
+              : '');
+          return `<span class="dr-status" title="${escapeHtml(res.message || '可正常连接')}"><span class="dr-mark-ok">✓</span>${latHtml}</span>`;
+        }
+        return `<span class="dr-status" title="${escapeHtml(res.message || '无法连接')}"><span class="dr-mark-fail">✕</span></span>`;
+      }
+
+      function collectGroupDomains(gid) {
+        const info = getPresetInfo(gid);
+        const list = info.domains.map(d => d.domain);
+        (state.drData.custom_entries || []).forEach(e => {
+          if (e.group === gid && !list.includes(e.domain)) list.push(e.domain);
+        });
+        return list;
+      }
+
+      function collectAllDirectDomains() {
+        const all = [];
+        const seen = new Set();
+        getGroupIds().forEach(gid => {
+          collectGroupDomains(gid).forEach(d => {
+            if (!seen.has(d)) { seen.add(d); all.push(d); }
+          });
+        });
+        return all;
+      }
+
+      function summarizeChecks(domains) {
+        let checked = 0, ok = 0, fail = 0;
+        const lats = [];
+        domains.forEach(d => {
+          const r = state.drChecks[d];
+          if (!r) return;
+          checked += 1;
+          if (r.ok) {
+            ok += 1;
+            if (typeof r.latency_ms === 'number') lats.push(r.latency_ms);
+          } else {
+            fail += 1;
+          }
+        });
+        const avg = lats.length ? Math.round(lats.reduce((a, b) => a + b, 0) / lats.length) : null;
+        return { total: domains.length, checked, ok, fail, avg };
+      }
+
+      async function runDirectDomainCheck(domains, label) {
+        if (state.drChecking) return;
+        if (!domains.length) {
+          toast('当前没有可检测的网站', true);
+          return;
+        }
+        state.drChecking = true;
+        renderDirectRules();
+        try {
+          const data = await request('/direct-rules/check', {
+            method: 'POST',
+            body: JSON.stringify({ domains })
+          });
+          (data.results || []).forEach(item => {
+            if (item && item.domain) state.drChecks[item.domain] = item;
+          });
+          const s = data.summary || { ok: 0, fail: 0 };
+          toast(`${label}完成：连通 ${s.ok}，失败 ${s.fail}`);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          state.drChecking = false;
+          renderDirectRules();
+        }
+      }
+
       function renderDirectRules() {
         const groupIds = getGroupIds();
         const enabledSet = new Set(state.drData.enabled_groups || []);
@@ -2468,6 +2589,15 @@
         const activeCat = state.drActiveCat;
 
         const configuredUsers = state.users.filter(u => Array.isArray(u.direct_rule_groups) && u.direct_rule_groups.length > 0).length;
+        const globalSummary = summarizeChecks(collectAllDirectDomains());
+        const globalAvgHtml = globalSummary.avg !== null
+          ? `<span class="dr-lat ${latencyClass(globalSummary.avg)}">均 ${globalSummary.avg}ms</span>`
+          : '';
+        const globalStatusHtml = state.drChecking
+          ? '<span class="dr-mini-spin"></span><span class="v-sub" style="margin:0">检测中…</span>'
+          : (globalSummary.checked
+            ? `<span class="dr-stat-ok">✓ ${globalSummary.ok}</span><span class="dr-stat-fail">✕ ${globalSummary.fail}</span>${globalAvgHtml}`
+            : `<span class="v-sub" style="margin:0">共 ${globalSummary.total} 站 · 未检测</span>`);
 
         rulesNav.innerHTML = groupIds.map(gid => {
           const info = getPresetInfo(gid);
@@ -2485,6 +2615,13 @@
           </div>`;
         }).join('') + `
           <div class="rules-divider"></div>
+          <div class="dr-global-check">
+            <div class="dr-global-row">
+              <div class="rule-cat-title">全局连通性</div>
+              <button class="btn sm" type="button" data-dr-check-all="1" ${state.drChecking ? 'disabled' : ''}>${state.drChecking ? '检测中…' : '全部检测'}</button>
+            </div>
+            <div class="dr-global-stats">${globalStatusHtml}</div>
+          </div>
           <div class="rule-cat${activeCat === 'users' ? ' active' : ''}" data-dr-cat="users">
             <div style="min-width:0">
               <div class="rule-cat-title">生效用户</div>
@@ -2550,6 +2687,7 @@
               <div class="site-domain">DOMAIN-SUFFIX,${escapeHtml(entry.domain)}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
+              ${renderDomainCheckBadge(entry.domain)}
               <button class="switch${isOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isOn}" data-dr-toggle-custom="${idx}" aria-label="开关 ${escapeHtml(entry.domain)}"></button>
               <button class="btn sm danger" type="button" data-dr-del-custom="${idx}">删</button>
             </div>
@@ -2563,9 +2701,23 @@
               <div class="site-name">${escapeHtml(item.label || item.domain)}</div>
               <div class="site-domain">DOMAIN-SUFFIX,${escapeHtml(item.domain)}</div>
             </div>
-            <button class="switch${isOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isOn}" data-dr-toggle-preset="${escapeHtml(item.domain)}" aria-label="开关 ${escapeHtml(item.domain)}"></button>
+            <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
+              ${renderDomainCheckBadge(item.domain)}
+              <button class="switch${isOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isOn}" data-dr-toggle-preset="${escapeHtml(item.domain)}" aria-label="开关 ${escapeHtml(item.domain)}"></button>
+            </div>
           </div>`;
         }).join('');
+
+        const groupDomains = collectGroupDomains(activeCat);
+        const groupSummary = summarizeChecks(groupDomains);
+        const groupAvgHtml = groupSummary.avg !== null
+          ? `<span class="dr-lat ${latencyClass(groupSummary.avg)}">平均 ${groupSummary.avg}ms</span>`
+          : '';
+        const batchSummaryHtml = state.drChecking
+          ? '<span class="dr-mini-spin"></span><span>正在检测网站连通性与延迟…</span>'
+          : (groupSummary.checked
+            ? `<span class="dr-stat-ok">✓ 连通 ${groupSummary.ok}</span><span class="dr-stat-fail">✕ 失败 ${groupSummary.fail}</span>${groupAvgHtml}`
+            : `<span class="v-sub" style="margin:0">本组共 ${groupSummary.total} 个网站 · 点击右侧按钮批量检测连通性与延迟</span>`);
 
         rulesDetail.innerHTML = `
           <div class="rules-detail-head">
@@ -2581,6 +2733,10 @@
             <button class="btn primary" type="button" id="dr-add-btn">＋ 添加到此分组</button>
           </div>
           <div class="add-preview" id="dr-add-preview">自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）</div>
+          <div class="dr-batch-bar">
+            <div class="dr-batch-stats">${batchSummaryHtml}</div>
+            <button class="btn sm" type="button" id="dr-check-group-btn" ${state.drChecking || !groupDomains.length ? 'disabled' : ''}>${state.drChecking ? '检测中…' : '批量检测本组'}</button>
+          </div>
           <div class="site-list">${customCards}${presetCards || (!customCards ? '<div class="v-sub" style="grid-column:1 / -1">暂无网站，在上方输入网址或域名即可添加</div>' : '')}</div>`;
       }
 
@@ -2628,6 +2784,12 @@
       }
 
       rulesNav.addEventListener('click', async e => {
+        const checkAllBtn = e.target.closest('[data-dr-check-all]');
+        if (checkAllBtn) {
+          e.stopPropagation();
+          await runDirectDomainCheck(collectAllDirectDomains(), '全部网站检测');
+          return;
+        }
         const sw = e.target.closest('[data-dr-toggle-group]');
         if (sw) {
           e.stopPropagation();
@@ -2682,6 +2844,11 @@
         if (!btn) return;
         if (btn.id === 'dr-add-btn') {
           await addDirectRuleFromBar();
+          return;
+        }
+        if (btn.id === 'dr-check-group-btn') {
+          const info = getPresetInfo(state.drActiveCat);
+          await runDirectDomainCheck(collectGroupDomains(state.drActiveCat), `「${info.title}」检测`);
           return;
         }
         if (btn.dataset.drTogglePreset) {

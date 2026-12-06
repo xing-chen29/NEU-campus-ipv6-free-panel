@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import argparse
 import calendar
-import copy
+import concurrent.futures
 import contextlib
+import copy
 import datetime as dt
 import decimal
 import http.server
 import io
+import ipaddress
 import json
 import os
 import re
@@ -29,6 +31,7 @@ import secrets
 import shutil
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import threading
@@ -660,6 +663,163 @@ def load_direct_rules_config(conn: sqlite3.Connection) -> dict[str, object]:
         "enabled_groups": enabled_groups,
         "disabled_domains": disabled_domains,
         "custom_entries": custom_entries,
+    }
+
+
+DIRECT_CHECK_MAX_DOMAINS = 150
+
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return not (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _probe_host_tcp_tls(host: str, timeout: float = 2.5) -> tuple[bool, int | None, str]:
+    try:
+        addr_infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (socket.gaierror, OSError):
+        return False, None, "DNS 解析失败"
+
+    targets: list[tuple[int, str]] = []
+    seen_ips: set[str] = set()
+    for family, _socktype, _proto, _canon, sockaddr in addr_infos:
+        ip_str = sockaddr[0]
+        if ip_str in seen_ips:
+            continue
+        seen_ips.add(ip_str)
+        if _is_public_ip(ip_str):
+            targets.append((family, ip_str))
+
+    if not targets:
+        return False, None, "已拦截非公网 IP"
+
+    ssl_ctx = ssl.create_default_context()
+    last_err = "连接超时或被拒绝"
+    for port, use_tls in ((443, True), (80, False)):
+        for family, ip_str in targets[:2]:
+            sock: socket.socket | None = None
+            t0 = time.monotonic()
+            try:
+                sock = socket.socket(family, socket.SOCK_STREAM)
+                sock.settimeout(timeout)
+                sock.connect((ip_str, port))
+                if use_tls:
+                    with ssl_ctx.wrap_socket(sock, server_hostname=host) as tls_sock:
+                        tls_sock.getpeercert(binary_form=True)
+                elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+                return True, elapsed_ms, ""
+            except ssl.SSLError:
+                # TLS reached the peer server even if cert differs on apex domain
+                elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+                return True, elapsed_ms, ""
+            except OSError:
+                last_err = "连接超时或被拒绝"
+            finally:
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+    return False, None, last_err
+
+
+def check_direct_domain(domain: str, timeout: float = 2.5) -> dict[str, object]:
+    normalized = normalize_direct_domain(domain)
+    if normalized in MULTI_PART_PUBLIC_SUFFIXES:
+        return {
+            "domain": normalized,
+            "ok": True,
+            "latency_ms": None,
+            "status": "suffix",
+            "message": "公共后缀规则",
+        }
+    ok, latency_ms, err = _probe_host_tcp_tls(normalized, timeout=timeout)
+    if ok:
+        return {
+            "domain": normalized,
+            "ok": True,
+            "latency_ms": latency_ms,
+            "status": "ok",
+            "message": "",
+        }
+    if not normalized.startswith("www."):
+        ok2, latency2, err2 = _probe_host_tcp_tls(f"www.{normalized}", timeout=timeout)
+        if ok2:
+            return {
+                "domain": normalized,
+                "ok": True,
+                "latency_ms": latency2,
+                "status": "ok",
+                "message": "",
+            }
+        err = err2 or err
+    return {
+        "domain": normalized,
+        "ok": False,
+        "latency_ms": None,
+        "status": "fail",
+        "message": err or "无法连接",
+    }
+
+
+def check_direct_domains(domains: list[str], timeout: float = 2.5) -> dict[str, object]:
+    unique_domains: list[str] = []
+    seen: set[str] = set()
+    for raw in domains:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            d = normalize_direct_domain(raw)
+        except ManagerError:
+            continue
+        if d not in seen:
+            seen.add(d)
+            unique_domains.append(d)
+    if not unique_domains:
+        raise WebRequestError(400, "请至少提供一个合法域名。")
+    if len(unique_domains) > DIRECT_CHECK_MAX_DOMAINS:
+        raise WebRequestError(400, f"单次最多检测 {DIRECT_CHECK_MAX_DOMAINS} 个域名。")
+
+    results_map: dict[str, dict[str, object]] = {}
+    workers = min(10, len(unique_domains))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(check_direct_domain, d, timeout): d for d in unique_domains}
+        for fut in concurrent.futures.as_completed(futures):
+            d = futures[fut]
+            try:
+                results_map[d] = fut.result()
+            except Exception:
+                results_map[d] = {
+                    "domain": d,
+                    "ok": False,
+                    "latency_ms": None,
+                    "status": "fail",
+                    "message": "检测异常",
+                }
+
+    ordered = [results_map[d] for d in unique_domains]
+    ok_count = sum(1 for item in ordered if item["ok"])
+    fail_count = len(ordered) - ok_count
+    latencies = [int(item["latency_ms"]) for item in ordered if isinstance(item.get("latency_ms"), int)]
+    avg_latency = int(round(sum(latencies) / len(latencies))) if latencies else None
+    return {
+        "results": ordered,
+        "summary": {
+            "total": len(ordered),
+            "ok": ok_count,
+            "fail": fail_count,
+            "avg_latency_ms": avg_latency,
+        },
     }
 
 
@@ -2608,6 +2768,16 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             username = params.get("username", [""])[0]
             with self._admin_readonly_connection() as (conn, _admin):
                 payload = web_history_payload(conn, days=days, username=username)
+            self._send_json(200, payload)
+            return
+
+        if resource == "api/direct-rules/check" and self.command == "POST":
+            data = self._json_body()
+            domains = data.get("domains")
+            if not isinstance(domains, list):
+                raise WebRequestError(400, "domains 必须是字符串列表。")
+            with self._admin_readonly_connection():
+                payload = check_direct_domains(domains)
             self._send_json(200, payload)
             return
 

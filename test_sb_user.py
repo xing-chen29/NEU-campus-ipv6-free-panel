@@ -1589,6 +1589,73 @@ rules:
             server.server_close()
             thread.join(timeout=5)
 
+    def test_direct_rules_connectivity_check_and_ssrf_guard(self):
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_init(conn, argparse.Namespace())
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+
+        self.assertFalse(sb_user._is_public_ip("127.0.0.1"))
+        self.assertFalse(sb_user._is_public_ip("10.0.0.1"))
+        self.assertFalse(sb_user._is_public_ip("169.254.169.254"))
+        self.assertFalse(sb_user._is_public_ip("192.168.1.1"))
+        self.assertTrue(sb_user._is_public_ip("8.8.8.8"))
+
+        orig_probe = sb_user._probe_host_tcp_tls
+
+        def fake_probe(host, timeout=2.5):
+            if host == "cnki.net":
+                return True, 42, ""
+            if host == "www.ieee.org":
+                return True, 215, ""
+            if host == "bad-domain.invalid":
+                return False, None, "DNS 解析失败"
+            return False, None, "连接超时或被拒绝"
+
+        sb_user._probe_host_tcp_tls = fake_probe
+        server = sb_user.create_web_server(0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            req = urllib.request.Request(
+                origin + "/admin/api/direct-rules/check",
+                data=json.dumps({"domains": ["https://www.cnki.net/a", "ieee.org", "edu.cn", "bad-domain.invalid"]}).encode("utf-8"),
+                headers={"Accept": "application/json", "Content-Type": "application/json", "X-SB-Admin": "1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                data = json.load(resp)
+            by_dom = {item["domain"]: item for item in data["results"]}
+            self.assertTrue(by_dom["cnki.net"]["ok"])
+            self.assertEqual(by_dom["cnki.net"]["latency_ms"], 42)
+            self.assertTrue(by_dom["ieee.org"]["ok"])
+            self.assertEqual(by_dom["ieee.org"]["latency_ms"], 215)
+            self.assertTrue(by_dom["edu.cn"]["ok"])
+            self.assertEqual(by_dom["edu.cn"]["status"], "suffix")
+            self.assertFalse(by_dom["bad-domain.invalid"]["ok"])
+            self.assertIsNone(by_dom["bad-domain.invalid"]["latency_ms"])
+            self.assertEqual(data["summary"]["ok"], 3)
+            self.assertEqual(data["summary"]["fail"], 1)
+            self.assertEqual(data["summary"]["avg_latency_ms"], 128)
+
+            # Proxied unauthenticated request MUST return 403
+            unauth = urllib.request.Request(
+                origin + "/admin/api/direct-rules/check",
+                data=json.dumps({"domains": ["cnki.net"]}).encode("utf-8"),
+                headers={"Accept": "application/json", "Content-Type": "application/json", "X-SB-Admin": "1", "X-Forwarded-For": "203.0.113.10"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                urllib.request.urlopen(unauth, timeout=5)
+            self.assertEqual(denied.exception.code, 403)
+            denied.exception.close()
+        finally:
+            sb_user._probe_host_tcp_tls = orig_probe
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()
