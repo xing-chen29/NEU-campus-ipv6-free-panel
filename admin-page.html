@@ -580,6 +580,7 @@
 
       <div class="top-right">
         <button class="btn sm" type="button" id="theme-btn" aria-label="切换深浅色主题">深色</button>
+        <button class="btn sm" type="button" id="logout-btn" title="退出当前浏览器登录会话">退出</button>
       </div>
     </header>
 
@@ -1001,6 +1002,15 @@
       $('#theme-btn').addEventListener('click', () => {
         const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
         applyTheme(isDark ? 'light' : 'dark');
+      });
+      $('#logout-btn').addEventListener('click', async () => {
+        try {
+          await request('/logout', { method: 'POST', body: '{}' });
+          toast('已退出当前浏览器会话');
+          setTimeout(() => location.reload(), 400);
+        } catch (err) {
+          toast(err.message, true);
+        }
       });
 
       /* Tab navigation */

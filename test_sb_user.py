@@ -186,6 +186,10 @@ rules:
             'location ~ \\"^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules)$\\"',
             shell,
         )
+        self.assertIn(
+            'location ~ \\"^/admin(?:/(?:login/[a-f0-9]{64}|api(?:/.*)?))?/?$\\"',
+            shell,
+        )
         self.assertIn("client_max_body_size 64k;", shell)
         self.assertNotIn("  custom-direct:\n", shell)
         self.assertNotIn("  - RULE-SET,custom-direct,DIRECT\n", shell)
@@ -288,7 +292,7 @@ rules:
             self.assertRegex(users[0]["token"], r"^[a-f0-9]{64}$")
             self.assertEqual(
                 sb_user.admin_page_link(users[0]),
-                f"http://{sb_user.WEB_HOST}:{sb_user.WEB_PORT}/admin",
+                "http://198.51.100.1:8443/admin",
             )
 
             conn.execute(
@@ -513,7 +517,7 @@ rules:
                 self.assertIn("流量管理控制台", response.read().decode("utf-8"))
                 self.assertEqual(response.headers["Cache-Control"], "no-store, max-age=0")
 
-            # Reverse-proxied public requests to /admin MUST be rejected with 403
+            # Reverse-proxied public requests without session cookie MUST be rejected with 403
             with self.assertRaises(urllib.error.HTTPError) as proxied_admin:
                 request("/admin", headers={"X-Forwarded-For": "203.0.113.10"})
             self.assertEqual(proxied_admin.exception.code, 403)
@@ -523,6 +527,57 @@ rules:
                 request("/admin/api/users", headers={"X-Real-IP": "203.0.113.10"})
             self.assertEqual(proxied_api.exception.code, 403)
             proxied_api.exception.close()
+
+            # One-time login link exchanges for 30-day HttpOnly session cookie & 302 -> /admin
+            with contextlib.closing(sb_user.connect()) as conn:
+                login_token = sb_user.create_admin_login_token(conn)
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+
+            no_redirect_opener = urllib.request.build_opener(NoRedirect())
+            with self.assertRaises(urllib.error.HTTPError) as login_redir:
+                no_redirect_opener.open(
+                    urllib.request.Request(
+                        origin + f"/admin/login/{login_token}",
+                        headers={"X-Forwarded-For": "203.0.113.10"},
+                    ),
+                    timeout=5,
+                )
+            self.assertEqual(login_redir.exception.code, 302)
+            self.assertEqual(login_redir.exception.headers["Location"], "/admin")
+            set_cookie = login_redir.exception.headers["Set-Cookie"]
+            self.assertIn("sb_admin_session=", set_cookie)
+            self.assertIn("HttpOnly", set_cookie)
+            session_cookie = set_cookie.split(";", 1)[0]
+            login_redir.exception.close()
+
+            # Reusing the same one-time login link MUST fail (403)
+            with self.assertRaises(urllib.error.HTTPError) as replay_login:
+                request(f"/admin/login/{login_token}", headers={"X-Forwarded-For": "203.0.113.10"})
+            self.assertEqual(replay_login.exception.code, 403)
+            replay_login.exception.close()
+
+            # With the session cookie, public proxied requests to /admin and /admin/api/users succeed
+            with request("/admin", headers={"X-Forwarded-For": "203.0.113.10", "Cookie": session_cookie}) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("流量管理控制台", resp.read().decode("utf-8"))
+            with request("/admin/api/users", headers={"X-Forwarded-For": "203.0.113.10", "Cookie": session_cookie}) as resp:
+                self.assertEqual(resp.status, 200)
+
+            # Logging out revokes the session immediately
+            with request(
+                "/admin/api/logout",
+                "POST",
+                {},
+                {"X-SB-Admin": "1", "X-Forwarded-For": "203.0.113.10", "Cookie": session_cookie},
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+            with self.assertRaises(urllib.error.HTTPError) as after_logout:
+                request("/admin/api/users", headers={"X-Forwarded-For": "203.0.113.10", "Cookie": session_cookie})
+            self.assertEqual(after_logout.exception.code, 403)
+            after_logout.exception.close()
 
             # Legacy token-in-URL admin routes are permanently disabled (404)
             with self.assertRaises(urllib.error.HTTPError) as legacy_admin_page:

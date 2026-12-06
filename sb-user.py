@@ -237,6 +237,16 @@ def connect() -> sqlite3.Connection:
             download_bytes INTEGER NOT NULL DEFAULT 0 CHECK (download_bytes >= 0),
             PRIMARY KEY (day, user_id)
         );
+        CREATE TABLE IF NOT EXISTS admin_login_tokens (
+            token TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS admin_sessions (
+            session_id TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            created_at TEXT NOT NULL
+        );
         """
     )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
@@ -1699,8 +1709,79 @@ def user_link(row: sqlite3.Row) -> str:
     return f"{subscription_base_url()}/user/{row['token']}/clash-campus-free"
 
 
+ADMIN_LOGIN_TTL_SECONDS = 300
+ADMIN_SESSION_TTL_SECONDS = 30 * 86400
+ADMIN_SESSION_COOKIE = "sb_admin_session"
+
+
 def admin_page_link(_row: sqlite3.Row | None = None) -> str:
-    return f"http://{WEB_HOST}:{WEB_PORT}/admin"
+    return f"{subscription_base_url()}/admin"
+
+
+def create_admin_login_token(conn: sqlite3.Connection, ttl_seconds: int = ADMIN_LOGIN_TTL_SECONDS) -> str:
+    now_ts = int(time.time())
+    conn.execute("DELETE FROM admin_login_tokens WHERE expires_at <= ?", (now_ts,))
+    token = secrets.token_hex(32)
+    conn.execute(
+        "INSERT INTO admin_login_tokens(token, expires_at, created_at) VALUES (?, ?, ?)",
+        (token, now_ts + ttl_seconds, now_iso()),
+    )
+    conn.commit()
+    return token
+
+
+def consume_admin_login_token(conn: sqlite3.Connection, token: str) -> str | None:
+    if not TOKEN_RE.fullmatch(token):
+        return None
+    now_ts = int(time.time())
+    conn.execute("DELETE FROM admin_login_tokens WHERE expires_at <= ?", (now_ts,))
+    conn.execute("DELETE FROM admin_sessions WHERE expires_at <= ?", (now_ts,))
+    row = conn.execute(
+        "SELECT token FROM admin_login_tokens WHERE token=? AND expires_at > ?",
+        (token, now_ts),
+    ).fetchone()
+    if row is None:
+        conn.commit()
+        return None
+    conn.execute("DELETE FROM admin_login_tokens WHERE token=?", (token,))
+    session_id = secrets.token_hex(32)
+    conn.execute(
+        "INSERT INTO admin_sessions(session_id, expires_at, created_at) VALUES (?, ?, ?)",
+        (session_id, now_ts + ADMIN_SESSION_TTL_SECONDS, now_iso()),
+    )
+    conn.commit()
+    return session_id
+
+
+def is_valid_admin_session(conn: sqlite3.Connection, session_id: str) -> bool:
+    if not session_id or not TOKEN_RE.fullmatch(session_id):
+        return False
+    now_ts = int(time.time())
+    row = conn.execute(
+        "SELECT 1 FROM admin_sessions WHERE session_id=? AND expires_at > ?",
+        (session_id, now_ts),
+    ).fetchone()
+    return row is not None
+
+
+def revoke_admin_session(conn: sqlite3.Connection, session_id: str) -> None:
+    if session_id and TOKEN_RE.fullmatch(session_id):
+        conn.execute("DELETE FROM admin_sessions WHERE session_id=?", (session_id,))
+        conn.commit()
+
+
+def admin_login_link(conn: sqlite3.Connection) -> str:
+    token = create_admin_login_token(conn)
+    return f"{subscription_base_url()}/admin/login/{token}"
+
+
+def cmd_login_url(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
+    row = conn.execute("SELECT username FROM users WHERE is_admin=1 ORDER BY id LIMIT 1").fetchone()
+    if row is None:
+        raise ManagerError("尚未创建管理员账号，请先运行 sb-user add admin 0。")
+    login_url = admin_login_link(conn)
+    print(f"一次性登录链接（5 分钟内有效，点击一次即作废）：{login_url}")
+    print(f"登录成功后固定访问地址（30 天免密）：{admin_page_link()}")
 
 
 def cmd_init(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
@@ -1772,8 +1853,8 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     print(f"额度：{'不限量' if row['quota_bytes'] == 0 else fmt_gb(row['quota_bytes'])}")
     print(f"订阅：{user_link(row)}")
     if row["is_admin"]:
-        print(f"管理网页（仅限本机/SSH隧道）：{admin_page_link(row)}")
-        print(f"SSH 隧道命令：ssh -N -L {WEB_PORT}:127.0.0.1:{WEB_PORT} root@<服务器IP>")
+        print(f"管理网页（30天免密固定地址）：{admin_page_link(row)}")
+        print(f"首次一次性登录链接（5分钟有效）：{admin_login_link(conn)}")
 
 
 def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
@@ -1799,8 +1880,8 @@ def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
             print(f"     TUIC UUID：{tuic_uuid(row)}")
         print(f"     订阅：{user_link(row)}")
         if row["is_admin"]:
-            print(f"     管理网页（仅限本机/SSH隧道）：{admin_page_link(row)}")
-            print(f"     SSH 隧道命令：ssh -N -L {WEB_PORT}:127.0.0.1:{WEB_PORT} root@<服务器IP>")
+            print(f"     管理网页（30天免密固定地址）：{admin_page_link(row)}")
+            print("     获取一次性登录链接：sb-user login-url")
 
 
 def cmd_list(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
@@ -2217,6 +2298,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     sub_route_re = re.compile(
         r"^/user/([a-f0-9]{64})/(clash-campus-free|proxies|direct-rules)$"
     )
+    admin_login_re = re.compile(
+        r"^/admin/login/([a-f0-9]{64})/?$"
+    )
     admin_route_re = re.compile(
         r"^/admin(?:/(api(?:/.*)?))?/?$"
     )
@@ -2267,6 +2351,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         sub_match = self.sub_route_re.fullmatch(path)
         if sub_match is not None:
             return sub_match.group(1), sub_match.group(2)
+        login_match = self.admin_login_re.fullmatch(path)
+        if login_match is not None:
+            return login_match.group(1), "admin_login"
         if path == "/":
             return None, "redirect_admin"
         admin_match = self.admin_route_re.fullmatch(path)
@@ -2274,19 +2361,49 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             return None, admin_match.group(1) or "page"
         raise WebRequestError(404, "页面或接口不存在。")
 
-    def _require_local_tunnel(self) -> None:
+    def _is_direct_local_tunnel(self) -> bool:
         client_ip = (self.client_address[0] or "") if self.client_address else ""
         if client_ip not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
-            raise WebRequestError(403, "管理后台仅允许通过本机或 SSH 隧道访问。")
-        for header in self.proxy_headers:
-            if self.headers.get(header):
-                raise WebRequestError(403, "禁止通过公网反向代理访问管理后台，请使用 SSH 隧道直连 127.0.0.1:18081/admin。")
+            return False
+        return not any(self.headers.get(header) for header in self.proxy_headers)
 
-    def _local_admin(self, conn: sqlite3.Connection) -> sqlite3.Row:
+    def _session_cookie(self) -> str:
+        raw_cookie = self.headers.get("Cookie") or ""
+        for part in raw_cookie.split(";"):
+            name, sep, value = part.strip().partition("=")
+            if sep and name == ADMIN_SESSION_COOKIE:
+                return value.strip()
+        return ""
+
+    def _authorize_admin(self, conn: sqlite3.Connection) -> sqlite3.Row:
+        if not self._is_direct_local_tunnel():
+            if not is_valid_admin_session(conn, self._session_cookie()):
+                raise WebRequestError(403, "登录已失效或未授权，请在服务器运行 sb-user login-url 获取登录链接。")
         row = conn.execute("SELECT * FROM users WHERE is_admin=1 ORDER BY id LIMIT 1").fetchone()
         if row is None:
             raise WebRequestError(503, "尚未创建管理员账号，请先在服务器运行 sb-user add admin 0。")
         return row
+
+    def _send_login_required_page(self, message: str) -> None:
+        html = (
+            "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>需要管理员授权</title><style>"
+            "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F6F6F3;color:#18181B;"
+            "font-family:Inter,'PingFang SC','Microsoft YaHei',system-ui,sans-serif;padding:20px;}"
+            ".card{max-width:460px;width:100%;background:#fff;border:1px solid #E4E4E0;border-radius:16px;"
+            "padding:28px;box-shadow:0 8px 24px rgba(24,24,27,.06);}"
+            "h1{margin:0 0 10px;font-size:20px;}p{margin:0 0 14px;color:#52525B;font-size:14px;line-height:1.6;}"
+            "code{display:block;padding:10px 12px;border-radius:10px;background:#F4F4F0;color:#0F766E;"
+            "font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;}"
+            "</style></head><body><div class='card'>"
+            "<h1>管理控制台未登录</h1>"
+            f"<p>{message}</p>"
+            "<p>请在 VPS 终端执行以下命令获取一次性登录链接（点击后本浏览器将保持 30 天免密访问 <code>/admin</code>）：</p>"
+            "<code>sb-user login-url</code>"
+            "</div></body></html>"
+        ).encode("utf-8")
+        self._send_bytes(403, html, "text/html; charset=utf-8")
 
     def _authenticate_subscription(self, conn: sqlite3.Connection, token: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM users WHERE token=?", (token,)).fetchone()
@@ -2319,16 +2436,14 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
 
     @contextlib.contextmanager
     def _admin_connection(self):
-        self._require_local_tunnel()
         with process_lock():
             with contextlib.closing(connect()) as conn:
-                yield conn, self._local_admin(conn)
+                yield conn, self._authorize_admin(conn)
 
     @contextlib.contextmanager
     def _admin_readonly_connection(self):
-        self._require_local_tunnel()
         with contextlib.closing(connect_readonly()) as conn:
-            yield conn, self._local_admin(conn)
+            yield conn, self._authorize_admin(conn)
 
     @staticmethod
     def _quiet_call(function, conn: sqlite3.Connection, args: argparse.Namespace, *extra: object) -> None:
@@ -2377,16 +2492,52 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
             return
 
+        if self.command == "GET" and resource == "admin_login":
+            assert token is not None
+            with process_lock():
+                with contextlib.closing(connect()) as conn:
+                    session_id = consume_admin_login_token(conn, token)
+            if not session_id:
+                self._send_login_required_page("该一次性登录链接已过期或已被使用，请重新生成。")
+                return
+            cookie_val = (
+                f"{ADMIN_SESSION_COOKIE}={session_id}; Path=/admin; "
+                f"HttpOnly; SameSite=Lax; Max-Age={ADMIN_SESSION_TTL_SECONDS}"
+            )
+            self._send_bytes(
+                302,
+                b"",
+                "text/plain; charset=utf-8",
+                {"Location": "/admin", "Set-Cookie": cookie_val},
+            )
+            return
+
+        if resource == "api/logout" and self.command == "POST":
+            self._require_write_headers()
+            sid = self._session_cookie()
+            with process_lock():
+                with contextlib.closing(connect()) as conn:
+                    revoke_admin_session(conn, sid)
+            clear_cookie = f"{ADMIN_SESSION_COOKIE}=; Path=/admin; HttpOnly; SameSite=Lax; Max-Age=0"
+            body = json.dumps({"ok": True}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            self._send_bytes(200, body, "application/json; charset=utf-8", {"Set-Cookie": clear_cookie})
+            return
+
         if self.command == "GET" and resource == "redirect_admin":
-            self._require_local_tunnel()
             self._send_bytes(302, b"", "text/plain; charset=utf-8", {"Location": "/admin"})
             return
 
         if self.command == "GET" and resource == "page":
-            with self._admin_connection():
-                if not ADMIN_PAGE_PATH.is_file():
-                    raise WebRequestError(503, "管理员页面尚未安装。")
-                self._send_bytes(200, ADMIN_PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
+            try:
+                with self._admin_connection():
+                    if not ADMIN_PAGE_PATH.is_file():
+                        raise WebRequestError(503, "管理员页面尚未安装。")
+                    self._send_bytes(200, ADMIN_PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
+            except WebRequestError as exc:
+                if exc.status == 403:
+                    self._send_login_required_page(str(exc))
+                    return
+                raise
             return
 
         if resource == "api/system" and self.command == "GET":
@@ -2675,6 +2826,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("collect", help=argparse.SUPPRESS)
     sub.add_parser("cleanup", help=argparse.SUPPRESS)
     sub.add_parser("render", help="重建全部用户配置")
+    sub.add_parser("login-url", help="生成 5 分钟有效的一次性管理员网页登录链接")
     web = sub.add_parser("web", help="运行仅限本机访问的管理员网页后端")
     web.add_argument("--port", type=int, default=WEB_PORT)
     return parser
@@ -2705,6 +2857,7 @@ def main() -> int:
                     "collect": cmd_collect,
                     "cleanup": cmd_cleanup,
                     "render": cmd_render,
+                    "login-url": cmd_login_url,
                 }
                 handlers[args.command](conn, args)
         return 0
