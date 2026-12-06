@@ -37,13 +37,13 @@
 
 ### 1. 本地改完代码后同步 Base64 并跑单测（Windows PowerShell）
 ```powershell
-# 同步 sb-user.py 到 sing-box.sh（若改了 admin-page.html，同理替换 ADMIN_WEB_PAGE_B64）
+# 同步 sb-user.py 到 sing-box.sh（若改了 admin-page.html，同理替换 SB_USER_ADMIN_PAGE_B64）
 @'
 import base64, re
 from pathlib import Path
 
 root = Path(r'd:\Agents\Google\免流\project')
-for src, marker in [('sb-user.py', 'SB_USER_MANAGER_B64'), ('admin-page.html', 'ADMIN_WEB_PAGE_B64')]:
+for src, marker in [('sb-user.py', 'SB_USER_MANAGER_B64'), ('admin-page.html', 'SB_USER_ADMIN_PAGE_B64')]:
     data = root.joinpath(src).read_bytes().replace(b'\r\n', b'\n')
     root.joinpath(src).write_bytes(data)
     b64 = base64.b64encode(data).decode('ascii')
@@ -63,7 +63,7 @@ python -m unittest discover -s . -p "test_*.py" -v
 ```bash
 # 仅更新后端 sb-user.py（把 <SHA> 换成最新 git short SHA）
 wget --no-check-certificate -O /etc/sing-box/sb-user.py \
-  "https://raw.githubusercontent.com/xing-chen29/VPS-management/<SHA>/sb-user.py" \
+  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/<SHA>/sb-user.py" \
   && chmod 700 /etc/sing-box/sb-user.py \
   && systemctl restart sb-user-web.service \
   && /etc/sing-box/sb-user.py render \
@@ -71,6 +71,6 @@ wget --no-check-certificate -O /etc/sing-box/sb-user.py \
 
 # 若同时更新了前端 admin-page.html
 wget --no-check-certificate -O /etc/sing-box/admin-page.html \
-  "https://raw.githubusercontent.com/xing-chen29/VPS-management/<SHA>/admin-page.html" \
+  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/<SHA>/admin-page.html" \
   && chmod 600 /etc/sing-box/admin-page.html
 ```

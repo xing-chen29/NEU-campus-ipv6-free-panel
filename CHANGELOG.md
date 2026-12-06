@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
+All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
 ## [2026-12-06] — Console Visualization & Quota Management Upgrade
 
@@ -29,7 +29,7 @@ All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/N
 - **Monthly Quota Donut Card**: Redesigned the bottom-left server quota card with a native SVG circular donut ring, UTC+8 countdown pill (`剩余 X 天重置`), and 4-row breakdown (`月总量上限`, `本月已用`, `上传 / 下载`, `当前剩余`).
 
 ### Installer, Compliance & Tests
-- Updated `sing-box.sh`: Nginx `/user/` regex includes `direct-rules`, `client_max_body_size 64k`, `SCRIPT_UPDATE_URL` pointed to `xing-chen29/VPS-management`, GPL-3.0 §5(a) header notices, and byte-identical base64 payloads.
+- Updated `sing-box.sh`: Nginx `/user/` regex includes `direct-rules`, `client_max_body_size 64k`, `SCRIPT_UPDATE_URL` pointed to `xing-chen29/NEU-campus-ipv6-free-panel`, GPL-3.0 §5(a) header notices, and byte-identical base64 payloads.
 - Added deferred `sing-box` reload (`0.35s` post-response timer) to prevent proxy-induced duplicate `POST`/`DELETE` replays, plus minimal frosted-glass spinner/checkmark transition overlays in `admin-page.html`.
 - Added direct-rules connectivity & latency checker (`POST /admin/api/direct-rules/check` with SSRF guard + 10-thread TCP/TLS probe) and `neu-library-direct-rules.csv` (84 NEU library eTLD+1 root domains).
 - Added `NOTICE`, `CHANGELOG.md`, `AGENTS.md`, `project_memory/` engineering memory docs, and expanded `test_sb_user.py` to 24 unit tests.

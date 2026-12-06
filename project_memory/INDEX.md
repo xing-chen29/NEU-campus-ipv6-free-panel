@@ -1,11 +1,11 @@
-# VPS-management — 局部记忆索引
+# NEU-campus-ipv6-free-panel — 局部记忆索引
 
 - **项目目标**：基于 `SkYFly2233/NEU-campus-free`（GNU GPL v3.0）演进的 sing-box（Hysteria2 + TUIC）多用户管理与可视化控制台，支持校园免流与常规非免流双模式订阅、UTC+8 账单周期与额度/到期策略、实时主机健康与访问栈监控、自托管内联直连规则与连通性检测、30 天流量趋势统计。
-- **GitHub 仓库**：`https://github.com/xing-chen29/VPS-management`（分支 `main`）
+- **GitHub 仓库**：`https://github.com/xing-chen29/NEU-campus-ipv6-free-panel`（分支 `main`）
 - **运行环境硬约束**：
   - VPS 端：Ubuntu 20.04+，**Python 3.8.2**（`sb-user.py` 仅使用标准库，严禁使用 Python 3.9+/3.10+ 运行时语法或 API）。
   - 前端：`admin-page.html` 单文件零外部依赖（无 CDN、无构建工具、原生 HTML/CSS/JS + SVG）。
-  - 单脚本分发：`sb-user.py` 与 `admin-page.html` 均以 76 列 LF Base64 嵌入 `sing-box.sh`（`SB_USER_MANAGER_B64` / `ADMIN_WEB_PAGE_B64`），每次修改必须同步并由单元测试校验字节级一致。
+  - 单脚本分发：`sb-user.py` 与 `admin-page.html` 均以 76 列 LF Base64 嵌入 `sing-box.sh`（`SB_USER_MANAGER_B64` / `SB_USER_ADMIN_PAGE_B64`），每次修改必须同步并由单元测试校验字节级一致。
 
 ## 核心文件导航
 - `sb-user.py`：核心后端 CLI + HTTP 订阅/管理服务（默认监听 `127.0.0.1:18081`，SQLite WAL 存储于 `/etc/sing-box/users.db`）。

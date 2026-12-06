@@ -1,4 +1,4 @@
-# VPS-management — 校园网 IPv6 免流上网/常规科学上网与多用户流量管理控制台
+# NEU-campus-ipv6-free-panel — 一款基于sing-box的东北大学校园网 IPv6 免流上网/常规科学上网教程
 
 > **开源归属与协议声明**：本项目基于 [SkYFly2233/NEU-campus-free](https://github.com/SkYFly2233/NEU-campus-free)（`main` 分支，GNU GPL v3.0）二次开发，底层多协议安装脚本致谢 [fscarmen/sing-box](https://github.com/fscarmen/sing-box)。本项目继续以 **GNU GPL v3.0** 协议开源，完整归属与变更记录见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -101,7 +101,7 @@ ping -6 -n 20 <服务器IPv6地址>
 在服务器 SSH 终端执行（单脚本已内置最新 `sb-user.py` 与 `admin-page.html`）：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sing-box.sh) -l
+bash <(curl -fsSL https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/sing-box.sh) -l
 ```
 
 > **安装注意事项**：
@@ -152,7 +152,7 @@ tar -czf /root/sing-box-backup-$(date +%F-%H%M).tar.gz /etc/sing-box
 
 ```bash
 wget --no-check-certificate -O /root/sing-box.sh \
-  "https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sing-box.sh" \
+  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/sing-box.sh" \
   && chmod +x /root/sing-box.sh \
   && bash /root/sing-box.sh --UPGRADE -c
 ```
@@ -176,10 +176,10 @@ sb-user list
 ```bash
 # 1. 拉取最新 sb-user.py 和 admin-page.html（刚提交 5 分钟内可把 main 换成最新 commit 号绕过 CDN 缓存）
 wget --no-check-certificate -O /etc/sing-box/sb-user.py \
-  "https://raw.githubusercontent.com/xing-chen29/VPS-management/main/sb-user.py" \
+  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/sb-user.py" \
   && chmod 700 /etc/sing-box/sb-user.py
 wget --no-check-certificate -O /etc/sing-box/admin-page.html \
-  "https://raw.githubusercontent.com/xing-chen29/VPS-management/main/admin-page.html"
+  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/admin-page.html"
 
 # 2. 若 nginx.conf 尚未放行 /admin 路由，自动补齐并重载独立 Nginx
 grep -q '/admin' /etc/sing-box/nginx.conf || python3 -c '
@@ -433,7 +433,7 @@ ssh -N -L 18081:127.0.0.1:18081 root@<服务器IP>
 如果懒得自己折腾服务器选购、IPv6 调试与部署脚本，或者在安装升级过程中遇到无法解决的问题，欢迎直接通过以下方式联系沟通协助：
 
 - **邮箱联系**：`2650229438@qq.com`（来信可简述你的需求、校园网环境或具体需求，看到后会尽快回复）
-- **GitHub Issues**：遇到 Bug 或有新功能建议，欢迎直接在 [Issues 页面](https://github.com/xing-chen29/VPS-management/issues) 提单交流。
+- **GitHub Issues**：遇到 Bug 或有新功能建议，欢迎直接在 [Issues 页面](https://github.com/xing-chen29/NEU-campus-ipv6-free-panel/issues) 提单交流。
 
 ---
 

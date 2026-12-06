@@ -16,7 +16,7 @@
 
 ## 4. GitHub Raw CDN 5 分钟缓存
 - **现象**：刚 `git push` 到 `main`，立刻在 VPS 上 `wget .../main/sb-user.py` 下载到的仍是 5 分钟前的旧文件。
-- **规避**：热更新命令一律使用精确的短 commit SHA URL（`https://raw.githubusercontent.com/xing-chen29/VPS-management/<SHA>/sb-user.py`），下载后 `grep` 核对关键函数名。
+- **规避**：热更新命令一律使用精确的短 commit SHA URL（`https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/<SHA>/sb-user.py`），下载后 `grep` 核对关键函数名。
 
 ## 5. 更新 `sb-user.py` 后必须重启 `sb-user-web.service` 且禁止使用 `pkill -f`
 - **坑点 A**：只覆盖 `/etc/sing-box/sb-user.py` 并运行 `sb-user render` 而不重启 `sb-user-web.service`，内存里的旧进程会在客户端下次拉取订阅时触发 `collect_usage(render=True)`，把磁盘上新渲染的订阅文件又覆盖回旧版。
@@ -38,4 +38,4 @@
 - **规避**：日常热更新无需手动停服务，直接用 `systemctl restart sb-user-web.service`；若无法访问先查 `systemctl is-active sing-box sb-user-web.service`。
 
 ## 9. `sing-box.sh` Base64 强一致性
-- 每次修改 `sb-user.py` 或 `admin-page.html` 后，必须同步更新 `sing-box.sh` 中的 `SB_USER_MANAGER_B64` / `ADMIN_WEB_PAGE_B64`（LF 换行、76 列折行），并运行 `test_sb_user.py` 确认全部通过。
+- 每次修改 `sb-user.py` 或 `admin-page.html` 后，必须同步更新 `sing-box.sh` 中的 `SB_USER_MANAGER_B64` / `SB_USER_ADMIN_PAGE_B64`（LF 换行、76 列折行），并运行 `test_sb_user.py` 确认全部通过。
