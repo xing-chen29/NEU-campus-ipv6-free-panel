@@ -1699,8 +1699,8 @@ def user_link(row: sqlite3.Row) -> str:
     return f"{subscription_base_url()}/user/{row['token']}/clash-campus-free"
 
 
-def admin_page_link(row: sqlite3.Row) -> str:
-    return f"{subscription_base_url()}/user/{row['token']}/page"
+def admin_page_link(_row: sqlite3.Row | None = None) -> str:
+    return f"http://{WEB_HOST}:{WEB_PORT}/admin"
 
 
 def cmd_init(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
@@ -1772,7 +1772,8 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     print(f"额度：{'不限量' if row['quota_bytes'] == 0 else fmt_gb(row['quota_bytes'])}")
     print(f"订阅：{user_link(row)}")
     if row["is_admin"]:
-        print(f"管理网页：{admin_page_link(row)}")
+        print(f"管理网页（仅限本机/SSH隧道）：{admin_page_link(row)}")
+        print(f"SSH 隧道命令：ssh -N -L {WEB_PORT}:127.0.0.1:{WEB_PORT} root@<服务器IP>")
 
 
 def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
@@ -1798,7 +1799,8 @@ def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
             print(f"     TUIC UUID：{tuic_uuid(row)}")
         print(f"     订阅：{user_link(row)}")
         if row["is_admin"]:
-            print(f"     管理网页：{admin_page_link(row)}")
+            print(f"     管理网页（仅限本机/SSH隧道）：{admin_page_link(row)}")
+            print(f"     SSH 隧道命令：ssh -N -L {WEB_PORT}:127.0.0.1:{WEB_PORT} root@<服务器IP>")
 
 
 def cmd_list(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
@@ -2212,9 +2214,13 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     server_version = "sb-user-admin"
     sys_version = ""
     max_body_bytes = 65536
-    route_re = re.compile(
-        r"^/user/([a-f0-9]{64})/(page|clash-campus-free|proxies|direct-rules|api(?:/.*)?)$"
+    sub_route_re = re.compile(
+        r"^/user/([a-f0-9]{64})/(clash-campus-free|proxies|direct-rules)$"
     )
+    admin_route_re = re.compile(
+        r"^/admin(?:/(api(?:/.*)?))?/?$"
+    )
+    proxy_headers = ("X-Forwarded-For", "X-Real-IP", "Forwarded")
 
     def log_message(self, _format: str, *_args: object) -> None:
         # URL paths contain administrator credentials. Never copy them to logs.
@@ -2256,17 +2262,30 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     def _error(self, status: int, message: str) -> None:
         self._send_json(status, {"error": message})
 
-    def _route(self) -> tuple[str, str]:
+    def _route(self) -> tuple[str | None, str]:
         path = urllib.parse.urlsplit(self.path).path
-        match = self.route_re.fullmatch(path)
-        if match is None:
-            raise WebRequestError(404, "页面或接口不存在。")
-        return match.group(1), match.group(2)
+        sub_match = self.sub_route_re.fullmatch(path)
+        if sub_match is not None:
+            return sub_match.group(1), sub_match.group(2)
+        if path == "/":
+            return None, "redirect_admin"
+        admin_match = self.admin_route_re.fullmatch(path)
+        if admin_match is not None:
+            return None, admin_match.group(1) or "page"
+        raise WebRequestError(404, "页面或接口不存在。")
 
-    def _authenticate(self, conn: sqlite3.Connection, token: str) -> sqlite3.Row:
-        row = conn.execute("SELECT * FROM users WHERE token=?", (token,)).fetchone()
-        if row is None or not row["is_admin"]:
-            raise WebRequestError(403, "管理员令牌无效或无权访问。")
+    def _require_local_tunnel(self) -> None:
+        client_ip = (self.client_address[0] or "") if self.client_address else ""
+        if client_ip not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+            raise WebRequestError(403, "管理后台仅允许通过本机或 SSH 隧道访问。")
+        for header in self.proxy_headers:
+            if self.headers.get(header):
+                raise WebRequestError(403, "禁止通过公网反向代理访问管理后台，请使用 SSH 隧道直连 127.0.0.1:18081/admin。")
+
+    def _local_admin(self, conn: sqlite3.Connection) -> sqlite3.Row:
+        row = conn.execute("SELECT * FROM users WHERE is_admin=1 ORDER BY id LIMIT 1").fetchone()
+        if row is None:
+            raise WebRequestError(503, "尚未创建管理员账号，请先在服务器运行 sb-user add admin 0。")
         return row
 
     def _authenticate_subscription(self, conn: sqlite3.Connection, token: str) -> sqlite3.Row:
@@ -2299,15 +2318,17 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             raise WebRequestError(415, "请求内容必须是 JSON。")
 
     @contextlib.contextmanager
-    def _admin_connection(self, token: str):
+    def _admin_connection(self):
+        self._require_local_tunnel()
         with process_lock():
             with contextlib.closing(connect()) as conn:
-                yield conn, self._authenticate(conn, token)
+                yield conn, self._local_admin(conn)
 
     @contextlib.contextmanager
-    def _admin_readonly_connection(self, token: str):
+    def _admin_readonly_connection(self):
+        self._require_local_tunnel()
         with contextlib.closing(connect_readonly()) as conn:
-            yield conn, self._authenticate(conn, token)
+            yield conn, self._local_admin(conn)
 
     @staticmethod
     def _quiet_call(function, conn: sqlite3.Connection, args: argparse.Namespace, *extra: object) -> None:
@@ -2356,15 +2377,20 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
             return
 
+        if self.command == "GET" and resource == "redirect_admin":
+            self._require_local_tunnel()
+            self._send_bytes(302, b"", "text/plain; charset=utf-8", {"Location": "/admin"})
+            return
+
         if self.command == "GET" and resource == "page":
-            with self._admin_connection(token):
+            with self._admin_connection():
                 if not ADMIN_PAGE_PATH.is_file():
                     raise WebRequestError(503, "管理员页面尚未安装。")
                 self._send_bytes(200, ADMIN_PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
             return
 
         if resource == "api/system" and self.command == "GET":
-            with self._admin_readonly_connection(token):
+            with self._admin_readonly_connection():
                 payload = web_system_payload()
             self._send_json(200, payload)
             return
@@ -2383,27 +2409,27 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     400, f"days 必须是 1 到 {DAILY_USAGE_RETENTION_DAYS} 之间的整数。"
                 )
             username = params.get("username", [""])[0]
-            with self._admin_readonly_connection(token) as (conn, _admin):
+            with self._admin_readonly_connection() as (conn, _admin):
                 payload = web_history_payload(conn, days=days, username=username)
             self._send_json(200, payload)
             return
 
         if resource == "api/direct-rules" and self.command == "GET":
-            with self._admin_readonly_connection(token) as (conn, _admin):
+            with self._admin_readonly_connection() as (conn, _admin):
                 payload = direct_rules_api_payload(conn)
             self._send_json(200, payload)
             return
 
         if resource == "api/direct-rules" and self.command == "PUT":
             data = self._json_body()
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 payload = save_direct_rules_config(conn, data)
                 render_subscriptions(conn)
             self._send_json(200, payload)
             return
 
         if resource == "api/users" and self.command == "GET":
-            with self._admin_connection(token) as (conn, admin):
+            with self._admin_connection() as (conn, admin):
                 self._send_json(200, web_users_payload(conn, admin))
             return
 
@@ -2418,7 +2444,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             note = parse_note(data.get("note", "")) if "note" in data else ""
             expires_at = parse_expires_at(data.get("expires_at", "")) if "expires_at" in data else ""
             sub_mode = parse_sub_mode(data.get("sub_mode", "campus")) if "sub_mode" in data else "campus"
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                     raise WebRequestError(409, "用户已存在。")
                 self._quiet_call(
@@ -2457,7 +2483,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(raw_auto, bool):
                     raise WebRequestError(400, "auto_disable_over_quota 必须是布尔值。")
                 auto_disable = raw_auto
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 if quota_bytes is not None:
                     set_server_monthly_quota(conn, quota_bytes)
                 if reset_day is not None:
@@ -2479,7 +2505,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         if match and self.command == "POST":
             self._require_write_headers()
             username = urllib.parse.unquote(match.group(1))
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 row = self._web_user(conn, username)
                 if row["is_admin"]:
                     raise WebRequestError(403, "不能在网页中重置管理员凭据。")
@@ -2502,7 +2528,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             username = urllib.parse.unquote(match.group(1))
             data = self._json_body()
             groups = validate_direct_rule_groups_input(data.get("groups"))
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 row = self._web_user(conn, username)
                 conn.execute(
                     "UPDATE users SET direct_rule_groups=?, updated_at=? WHERE id=?",
@@ -2518,7 +2544,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             username = urllib.parse.unquote(match.group(1))
             operation = match.group(2)
             data = self._json_body()
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 row = self._web_user(conn, username)
                 if operation == "quota":
                     quota_gb = data.get("quota_gb")
@@ -2572,7 +2598,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         if match and self.command == "DELETE":
             self._require_write_headers()
             username = urllib.parse.unquote(match.group(1))
-            with self._admin_connection(token) as (conn, _admin):
+            with self._admin_connection() as (conn, _admin):
                 row = self._web_user(conn, username)
                 if row["is_admin"]:
                     raise WebRequestError(403, "不能删除当前管理员。")

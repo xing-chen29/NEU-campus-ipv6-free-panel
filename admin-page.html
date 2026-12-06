@@ -1138,7 +1138,7 @@
           headers['X-SB-Admin'] = '1';
           headers['Content-Type'] = 'application/json';
         }
-        const resp = await fetch(`api${path}`, {
+        const resp = await fetch(`/admin/api${path}`, {
           cache: 'no-store',
           credentials: 'same-origin',
           ...options,

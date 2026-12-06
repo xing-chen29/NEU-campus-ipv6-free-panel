@@ -183,7 +183,7 @@ rules:
         self.assertIn("loadHistory", admin_page)
         self.assertNotIn("第三阶段上线", admin_page)
         self.assertIn(
-            'location ~ \\"^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules|page|api(?:/.*)?)$\\"',
+            'location ~ \\"^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules)$\\"',
             shell,
         )
         self.assertIn("client_max_body_size 64k;", shell)
@@ -288,7 +288,7 @@ rules:
             self.assertRegex(users[0]["token"], r"^[a-f0-9]{64}$")
             self.assertEqual(
                 sb_user.admin_page_link(users[0]),
-                f"http://198.51.100.1:8443/user/{users[0]['token']}/page",
+                f"http://{sb_user.WEB_HOST}:{sb_user.WEB_PORT}/admin",
             )
 
             conn.execute(
@@ -506,16 +506,33 @@ rules:
             )
             return urllib.request.urlopen(req, timeout=5)
 
-        admin_base = f"/user/{admin_token}"
+        admin_base = "/admin"
         try:
-            with request(f"{admin_base}/page") as response:
+            with request(f"{admin_base}") as response:
                 self.assertEqual(response.status, 200)
                 self.assertIn("流量管理控制台", response.read().decode("utf-8"))
                 self.assertEqual(response.headers["Cache-Control"], "no-store, max-age=0")
 
+            # Reverse-proxied public requests to /admin MUST be rejected with 403
+            with self.assertRaises(urllib.error.HTTPError) as proxied_admin:
+                request("/admin", headers={"X-Forwarded-For": "203.0.113.10"})
+            self.assertEqual(proxied_admin.exception.code, 403)
+            proxied_admin.exception.close()
+
+            with self.assertRaises(urllib.error.HTTPError) as proxied_api:
+                request("/admin/api/users", headers={"X-Real-IP": "203.0.113.10"})
+            self.assertEqual(proxied_api.exception.code, 403)
+            proxied_api.exception.close()
+
+            # Legacy token-in-URL admin routes are permanently disabled (404)
+            with self.assertRaises(urllib.error.HTTPError) as legacy_admin_page:
+                request(f"/user/{admin_token}/page")
+            self.assertEqual(legacy_admin_page.exception.code, 404)
+            legacy_admin_page.exception.close()
+
             with self.assertRaises(urllib.error.HTTPError) as ordinary_page:
                 request(f"/user/{alice_token}/page")
-            self.assertEqual(ordinary_page.exception.code, 403)
+            self.assertEqual(ordinary_page.exception.code, 404)
             ordinary_page.exception.close()
 
             with request(f"{admin_base}/api/users") as response:
@@ -535,7 +552,7 @@ rules:
             self.assertFalse(alice_payload["uses_server_quota"])
             self.assertEqual(alice_payload["display_total_bytes"], 10 * sb_user.GIB)
 
-            with request(f"{admin_base}/clash-campus-free") as response:
+            with request(f"/user/{admin_token}/clash-campus-free") as response:
                 self.assertEqual(
                     response.headers["Subscription-Userinfo"],
                     f"upload=0; download=0; total={4 * sb_user.TIB}",
@@ -967,7 +984,7 @@ rules:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         origin = f"http://127.0.0.1:{server.server_address[1]}"
-        admin_base = f"/user/{admin_token}"
+        admin_base = "/admin"
         write_headers = {"X-SB-Admin": "1"}
 
         def request(path, method="GET", payload=None, headers=None):
@@ -1256,7 +1273,7 @@ rules:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         origin = f"http://127.0.0.1:{server.server_address[1]}"
-        admin_base = f"/user/{admin_token}"
+        admin_base = "/admin"
         write_headers = {"X-SB-Admin": "1"}
 
         def request(path, method="GET", payload=None, headers=None):
@@ -1280,7 +1297,7 @@ rules:
 
             with self.assertRaises(urllib.error.HTTPError) as non_admin_sys:
                 request(f"/user/{alice_token}/api/system")
-            self.assertEqual(non_admin_sys.exception.code, 403)
+            self.assertEqual(non_admin_sys.exception.code, 404)
             non_admin_sys.exception.close()
 
             # Default direct-rules for alice -> enabled_groups=['custom'], no entries -> payload: []
@@ -1469,7 +1486,7 @@ rules:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         origin = f"http://127.0.0.1:{server.server_address[1]}"
-        admin_base = f"/user/{admin_token}"
+        admin_base = "/admin"
 
         def get_json(path):
             req = urllib.request.Request(origin + path, headers={"Accept": "application/json"})

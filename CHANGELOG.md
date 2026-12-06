@@ -4,6 +4,10 @@ All notable changes to `xing-chen29/VPS-management` (derivative of `SkYFly2233/N
 
 ## [2026-12-06] — Console Visualization & Quota Management Upgrade
 
+### Security Hardening — SSH-Tunnel-Only `/admin` Console
+- **Zero Public Exposure**: Closed public Nginx routes for `/page` and `/api` (Nginx now serves only `/user/<token>/(clash-campus-free|proxies|direct-rules)`), permanently disabled legacy `/user/<64-hex-token>/page` & `/api/*` URLs (returning `404`), and restricted `/admin` & `/admin/api/*` strictly to local loopback requests with zero reverse-proxy headers (`X-Forwarded-For` / `X-Real-IP` / `Forwarded` return `403`).
+- **Passwordless Local Access**: Open `http://127.0.0.1:18081/admin` via `ssh -N -L 18081:127.0.0.1:18081 root@<VPS>` (or FinalShell local port forwarding) with no 64-char token ever exposed in the browser URL.
+
 ### Phase 1 — Quota Policies, Billing Cycles & Option B Admin Console
 - **UTC+8 Billing Cycle & Protection**: Added `billing_reset_day` (`1`–`31`, clamped for Feb/short months) and `auto_disable_over_quota` settings in SQLite `meta`; changing `billing_reset_day` updates the active cycle ID without zeroing current usage.
 - **User Lifecycle & Policies**: Added `note` (<=64 chars), `expires_at` (`YYYY-MM-DD`, inclusive of expiry day, admin immune), `disabled_reason` (`manual`/`quota`/`expired`), and `sub_mode` (`campus`/`normal`) with smooth SQLite auto-migration from legacy databases.
