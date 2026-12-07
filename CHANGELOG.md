@@ -2,6 +2,14 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [2026-12-07] — Per-User IP Assignment & Dual-Protocol Speed Limits
+
+- **Per-User IP Assignment (`assigned_ips`)**: Auto-discovers available public IPv4/IPv6 addresses from proxy templates and live NICs (`available_ips`); when selected per user, filters that user's subscription `proxies` to the assigned IPs and generates dedicated sing-box `direct` outbounds (`inet4_bind_address` / `inet6_bind_address`) + `route.rules` in `35_sbuser_outbound_routes.json`.
+- **Dual-Protocol Speed Limits (`down_mbps` / `up_mbps`)**:
+  - **Hysteria2**: Server-side hard limits (`up_mbps` = client download cap, `down_mbps` = client upload cap, `ignore_client_bandwidth: false`) synced into Clash subscription `proxies`.
+  - **TUIC**: Linux `tc` HTB egress shaping + `iptables`/`ip6tables` `mangle` (`SBU_TC`) port marking for client download caps, with automatic graceful fallback when `tc` is unavailable.
+- **Console UI & Tests**: Added multi-select IP picker, split download/upload speed inputs with quick presets (`不限速` / `50M/20M` / `100M/50M` / `200M/100M` / `500M/200M`), and compact user badges in `admin-page.html`. Expanded `test_sb_user.py` to 26 unit tests.
+
 ## [2026-12-06] — Console Visualization & Quota Management Upgrade
 
 ### Security Hardening — Clean `/admin` Console (One-Time Login Link + 30-Day `HttpOnly` Cookie)

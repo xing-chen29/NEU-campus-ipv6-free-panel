@@ -399,7 +399,7 @@
 
     /* Dialogs */
     dialog {
-      width: min(440px, calc(100% - 28px)); padding: 0;
+      width: min(440px, calc(100% - 28px)); max-height: calc(100vh - 28px); padding: 0;
       border: 1px solid var(--line); border-radius: 18px;
       background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg);
       position: fixed; overflow: hidden;
@@ -449,7 +449,10 @@
     @keyframes asyncDraw { to { stroke-dashoffset: 0; } }
     .async-title { font-size: 15px; font-weight: 650; color: var(--text); }
     .async-sub { font-size: 12px; color: var(--muted); }
-    .dialog-body { padding: 22px; display: flex; flex-direction: column; gap: 14px; }
+    .dialog-body {
+      padding: 22px; display: flex; flex-direction: column; gap: 14px;
+      max-height: calc(100vh - 30px); overflow-y: auto;
+    }
     .dialog-title { margin: 0; font-size: 17px; font-weight: 700; }
     .dialog-copy { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
     .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
@@ -628,6 +631,35 @@
       animation: asyncSpin .7s linear infinite; vertical-align: middle;
     }
     .imp-box { padding: 9px 11px; border-radius: 10px; background: var(--surface-2); font-size: 12px; }
+    .speed-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .speed-sub { display: flex; flex-direction: column; gap: 4px; }
+    .speed-sub span { font-size: 11px; color: var(--muted); }
+    .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .preset-chip {
+      border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
+      font-size: 11px; font-weight: 550; padding: 3px 9px; border-radius: 999px;
+      cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+    }
+    .preset-chip:hover { border-color: var(--accent); color: var(--accent); }
+    .ip-pick-list {
+      display: flex; flex-direction: column; gap: 6px;
+      max-height: 148px; overflow-y: auto;
+      padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2);
+    }
+    .ip-pick-item {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 12px; cursor: pointer; padding: 4px 6px; border-radius: 7px;
+      transition: background .12s;
+    }
+    .ip-pick-item:hover { background: var(--surface); }
+    .ip-pick-item input[type="checkbox"] { accent-color: var(--accent); cursor: pointer; flex: 0 0 auto; }
+    .ip-fam {
+      font-size: 10px; font-weight: 650; padding: 1px 6px; border-radius: 999px; flex: 0 0 auto;
+      background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent);
+    }
+    .ip-fam.v6 { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good); }
+    .ip-addr { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
+    .ip-empty { font-size: 12px; color: var(--muted); padding: 4px 2px; }
 
     @media (max-width: 920px) {
       .topbar { grid-template-columns: 1fr; justify-items: start; }
@@ -885,6 +917,34 @@
         <div class="help">留空表示永不过期；延长到期日后因到期停用的用户将自动恢复。</div>
       </div>
 
+      <div class="field">
+        <label>网速上限（Mbps，0 表示不限速）</label>
+        <div class="speed-grid">
+          <div class="speed-sub">
+            <span>下载上限（Mbps）</span>
+            <input class="input" id="d-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+          </div>
+          <div class="speed-sub">
+            <span>上传上限（Mbps）</span>
+            <input class="input" id="d-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+          </div>
+        </div>
+        <div class="preset-row" data-speed-target="d">
+          <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
+          <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
+          <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
+          <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
+          <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+        </div>
+        <div class="help" id="d-speed-help">Hysteria2 服务端原生硬限速；TUIC 下载方向通过 Linux tc 限速。</div>
+      </div>
+
+      <div class="field">
+        <label>分配 IP（多选，全不选 = 使用全部 IP）</label>
+        <div class="ip-pick-list" id="d-ip-list"></div>
+        <div class="help">勾选后仅向该用户下发所选 IP 节点，并自动将首个 IPv4 / IPv6 绑定为独立出站地址。</div>
+      </div>
+
       <button class="btn primary" type="submit" id="d-save">保存资料修改</button>
     </form>
 
@@ -930,6 +990,30 @@
           <input class="input date-trigger" id="c-exp" type="text" readonly placeholder="永不过期（点击选择日期）" autocomplete="off">
           <button class="btn sm" type="button" id="c-exp-clear">清除</button>
         </div>
+      </div>
+      <div class="field">
+        <label>网速上限（可选，Mbps，0 表示不限速）</label>
+        <div class="speed-grid">
+          <div class="speed-sub">
+            <span>下载上限（Mbps）</span>
+            <input class="input" id="c-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+          </div>
+          <div class="speed-sub">
+            <span>上传上限（Mbps）</span>
+            <input class="input" id="c-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+          </div>
+        </div>
+        <div class="preset-row" data-speed-target="c">
+          <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
+          <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
+          <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
+          <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
+          <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+        </div>
+      </div>
+      <div class="field">
+        <label>分配 IP（可选，全不选 = 使用全部 IP）</label>
+        <div class="ip-pick-list" id="c-ip-list"></div>
       </div>
       <div class="dialog-actions">
         <button class="btn" type="button" data-close="create-dialog">取消</button>
@@ -1032,6 +1116,8 @@
 
       const state = {
         users: [],
+        availableIps: [],
+        tcSupported: false,
         todayCn: '',
         activeTab: 'main',
         viewMode: 'card',
@@ -1163,6 +1249,57 @@
       function modeBadgeHtml(user) {
         if (user.sub_mode === 'normal') return '<span class="badge accent">常规分流</span>';
         return '<span class="badge">校园免流</span>';
+      }
+
+      function speedBadgeHtml(user) {
+        const down = Number(user.down_mbps || 0);
+        const up = Number(user.up_mbps || 0);
+        if (down <= 0 && up <= 0) return '';
+        const parts = [];
+        if (down > 0) parts.push(`↓${down}M`);
+        if (up > 0) parts.push(`↑${up}M`);
+        return `<span class="badge warn" title="网速上限（Mbps）">限速 ${parts.join(' ')}</span>`;
+      }
+
+      function ipBadgeHtml(user) {
+        const ips = Array.isArray(user.assigned_ips) ? user.assigned_ips : [];
+        if (!ips.length) return '';
+        const title = escapeHtml(`已绑定 IP：${ips.join(', ')}`);
+        return `<span class="badge accent" title="${title}">专属 IP ×${ips.length}</span>`;
+      }
+
+      function renderIpPicker(container, selectedIps) {
+        if (!container) return;
+        const selectedSet = new Set(Array.isArray(selectedIps) ? selectedIps : []);
+        const list = [];
+        const seen = new Set();
+        (state.availableIps || []).forEach(item => {
+          if (item && item.ip && !seen.has(item.ip)) {
+            seen.add(item.ip);
+            list.push({ ip: item.ip, family: item.family === 'ipv6' ? 'ipv6' : 'ipv4' });
+          }
+        });
+        selectedSet.forEach(ip => {
+          if (!seen.has(ip)) {
+            seen.add(ip);
+            list.push({ ip, family: ip.includes(':') ? 'ipv6' : 'ipv4' });
+          }
+        });
+        if (!list.length) {
+          container.innerHTML = '<div class="ip-empty">未检测到可用公网 IP，将使用默认全部节点</div>';
+          return;
+        }
+        container.innerHTML = list.map(item => {
+          const checked = selectedSet.has(item.ip) ? ' checked' : '';
+          const famClass = item.family === 'ipv6' ? 'ip-fam v6' : 'ip-fam';
+          const famLabel = item.family === 'ipv6' ? 'IPv6' : 'IPv4';
+          return `<label class="ip-pick-item"><input type="checkbox" value="${escapeHtml(item.ip)}"${checked}><span class="${famClass}">${famLabel}</span><span class="ip-addr">${escapeHtml(item.ip)}</span></label>`;
+        }).join('');
+      }
+
+      function readIpPicker(container) {
+        if (!container) return [];
+        return Array.from(container.querySelectorAll('input[type="checkbox"]:checked')).map(el => el.value);
       }
 
       function portsText(user) {
@@ -1385,7 +1522,7 @@
         const approxX = 46 + ratio * (wrapRect.width - 52);
         const left = ratio > 0.55
           ? Math.max(4, approxX - tipW - 10)
-          : Math.min(wrapRect.width - tipW - 4, approxX + 10);
+          : Math.max(4, Math.min(wrapRect.width - tipW - 4, approxX + 10));
         tip.style.left = `${Math.round(left)}px`;
       });
 
@@ -1481,6 +1618,8 @@
                 <span class="net-badge net-idle" data-field="net-badge">空闲</span>
                 ${statusBadgeHtml(u)}
                 ${modeBadgeHtml(u)}
+                ${speedBadgeHtml(u)}
+                ${ipBadgeHtml(u)}
                 ${expiryBadgeHtml(u)}
               </div>
             </div>
@@ -1525,7 +1664,7 @@
             <td>
               <div class="t-meta-col">
                 ${u.note ? `<span style="font-size:12px">${escapeHtml(u.note)}</span>` : ''}
-                <div style="display:flex;gap:5px;flex-wrap:wrap">${modeBadgeHtml(u)}${expiryBadgeHtml(u)}</div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">${modeBadgeHtml(u)}${speedBadgeHtml(u)}${ipBadgeHtml(u)}${expiryBadgeHtml(u)}</div>
               </div>
             </td>
             <td data-field="speed">—</td>
@@ -1550,6 +1689,8 @@
 
       function render(data) {
         state.users = data.users || [];
+        state.availableIps = Array.isArray(data.available_ips) ? data.available_ips : [];
+        state.tcSupported = Boolean(data.tc_supported);
         state.todayCn = data.today_cn || '';
 
         const totals = data.totals || {};
@@ -1633,6 +1774,7 @@
         const sig = `${state.todayCn}::` + state.users.map(u => [
           u.username, u.is_admin ? 1 : 0, u.enabled ? 1 : 0, u.disabled_reason || '',
           u.note || '', u.expires_at || '', u.sub_mode || 'campus',
+          (u.assigned_ips || []).join(','), u.down_mbps || 0, u.up_mbps || 0,
           u.hysteria2_port, u.tuic_port || '', u.uses_server_quota ? 1 : 0
         ].join(':')).join('|');
 
@@ -1688,6 +1830,13 @@
         el.setAttribute('aria-live', 'polite');
         el.setAttribute('aria-busy', 'true');
         el.innerHTML = '<div class="async-spinner" aria-label="处理中"></div>';
+        if (container.scrollHeight > container.clientHeight) {
+          el.style.top = `${container.scrollTop}px`;
+          el.style.height = `${container.clientHeight}px`;
+          el.style.bottom = 'auto';
+          container.dataset.prevOverflowY = container.style.overflowY || '';
+          container.style.overflowY = 'hidden';
+        }
         container.appendChild(el);
         requestAnimationFrame(() => el.classList.add('show'));
         return el;
@@ -1701,6 +1850,10 @@
 
       function removeAsyncOverlay(overlayEl, container, shake = false) {
         if (overlayEl) overlayEl.remove();
+        if (container && 'prevOverflowY' in container.dataset) {
+          container.style.overflowY = container.dataset.prevOverflowY;
+          delete container.dataset.prevOverflowY;
+        }
         if (shake && container) {
           container.classList.remove('dlg-shake');
           void container.offsetWidth;
@@ -1771,6 +1924,12 @@
         $('#d-quota').value = user.quota_gb ?? 0;
         $('#d-mode').value = user.sub_mode === 'normal' ? 'normal' : 'campus';
         $('#d-exp').value = user.is_admin ? '' : (user.expires_at || '');
+        $('#d-down-mbps').value = Number(user.down_mbps || 0);
+        $('#d-up-mbps').value = Number(user.up_mbps || 0);
+        $('#d-speed-help').textContent = state.tcSupported
+          ? 'Hysteria2 上下行原生硬限速；TUIC 下载方向已启用 Linux tc 网卡限速。'
+          : 'Hysteria2 上下行原生硬限速；当前环境未检测到 Linux tc，TUIC 暂不限速。';
+        renderIpPicker($('#d-ip-list'), user.assigned_ips || []);
 
         $('#d-exp-field').style.display = user.is_admin ? 'none' : 'flex';
         $('#d-danger-zone').style.display = user.is_admin ? 'none' : 'grid';
@@ -2046,11 +2205,20 @@
             closeDatePicker();
             return;
           }
-          if (state.drawerUser !== null && !resetDialog.open && !deleteDialog.open && !resetResultDialog.open) {
+          if (!state.busy && state.drawerUser !== null && !resetDialog.open && !deleteDialog.open && !resetResultDialog.open) {
             closeDrawer();
           }
         }
       });
+
+      function parseMbpsInput(raw) {
+        const s = String(raw ?? '').trim();
+        if (!s) return 0;
+        if (!/^\d+$/.test(s)) return null;
+        const n = Number(s);
+        if (!Number.isSafeInteger(n) || n < 0 || n > 100000) return null;
+        return n;
+      }
 
       $('#drawer-form').addEventListener('submit', async e => {
         e.preventDefault();
@@ -2061,11 +2229,25 @@
           toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
           return;
         }
+        const quotaGb = Number($('#d-quota').value);
+        if (!Number.isFinite(quotaGb) || quotaGb < 0) {
+          toast('流量限额必须为不小于 0 的数字', true);
+          return;
+        }
+        const downMbps = parseMbpsInput($('#d-down-mbps').value);
+        const upMbps = parseMbpsInput($('#d-up-mbps').value);
+        if (downMbps === null || upMbps === null) {
+          toast('网速上限请填写 0–100000 之间的整数（0 表示不限速）', true);
+          return;
+        }
         const payload = {
-          quota_gb: Number($('#d-quota').value),
+          quota_gb: quotaGb,
           note: $('#d-note').value.trim(),
           expires_at: expiresAt,
-          sub_mode: $('#d-mode').value
+          sub_mode: $('#d-mode').value,
+          down_mbps: downMbps,
+          up_mbps: upMbps,
+          assigned_ips: readIpPicker($('#d-ip-list'))
         };
         await mutate(
           `/users/${encodeURIComponent(user.username)}/profile`,
@@ -2075,7 +2257,7 @@
           {
             btn: $('#d-save'),
             loadingText: '保存中…',
-            overlayContainer: drawerEl,
+            overlayContainer: drawer,
             loadingTitle: '正在保存资料…',
             loadingSub: '正在写入数据库并更新用户订阅',
             successTitle: '资料已保存',
@@ -2192,12 +2374,27 @@
       tableBody.addEventListener('click', handleUserAction);
 
       /* Create User Dialog */
+      $$('.preset-row[data-speed-target]').forEach(row => {
+        row.addEventListener('click', e => {
+          const btn = e.target.closest('.preset-chip');
+          if (!btn) return;
+          const prefix = row.dataset.speedTarget;
+          const downEl = $(`#${prefix}-down-mbps`);
+          const upEl = $(`#${prefix}-up-mbps`);
+          if (downEl) downEl.value = btn.dataset.down || '0';
+          if (upEl) upEl.value = btn.dataset.up || '0';
+        });
+      });
+
       $('#add-user-btn').addEventListener('click', () => {
         $('#c-username').value = '';
         $('#c-quota').value = '100';
         $('#c-note').value = '';
         $('#c-mode').value = 'campus';
         $('#c-exp').value = '';
+        $('#c-down-mbps').value = '0';
+        $('#c-up-mbps').value = '0';
+        renderIpPicker($('#c-ip-list'), []);
         createDialog.showModal();
         $('#c-username').focus();
       });
@@ -2210,12 +2407,26 @@
           toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
           return;
         }
+        const quotaGb = Number($('#c-quota').value);
+        if (!Number.isFinite(quotaGb) || quotaGb < 0) {
+          toast('流量限额必须为不小于 0 的数字', true);
+          return;
+        }
+        const downMbps = parseMbpsInput($('#c-down-mbps').value);
+        const upMbps = parseMbpsInput($('#c-up-mbps').value);
+        if (downMbps === null || upMbps === null) {
+          toast('网速上限请填写 0–100000 之间的整数（0 表示不限速）', true);
+          return;
+        }
         const payload = {
           username,
-          quota_gb: Number($('#c-quota').value),
+          quota_gb: quotaGb,
           note: $('#c-note').value.trim(),
           expires_at: expiresAt,
-          sub_mode: $('#c-mode').value
+          sub_mode: $('#c-mode').value,
+          down_mbps: downMbps,
+          up_mbps: upMbps,
+          assigned_ips: readIpPicker($('#c-ip-list'))
         };
         await mutate(
           '/users',
@@ -2239,6 +2450,7 @@
       /* Dialog close buttons */
       $$('[data-close]').forEach(btn => {
         btn.addEventListener('click', () => {
+          if (state.busy) return;
           const dlg = $(`#${btn.dataset.close}`);
           if (dlg && dlg.open) dlg.close();
         });
@@ -2261,7 +2473,8 @@
       $('#settings-form').addEventListener('submit', async e => {
         e.preventDefault();
         const quotaTb = Number($('#set-quota-tb').value);
-        const resetDay = parseInt($('#set-reset-day').value, 10);
+        const resetDayRaw = $('#set-reset-day').value.trim();
+        const resetDay = /^\d+$/.test(resetDayRaw) ? Number(resetDayRaw) : NaN;
         if (!Number.isFinite(quotaTb) || quotaTb <= 0) {
           toast('服务器月流量上限必须大于 0', true);
           return;

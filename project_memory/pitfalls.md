@@ -39,3 +39,15 @@
 
 ## 9. `sing-box.sh` Base64 强一致性
 - 每次修改 `sb-user.py` 或 `admin-page.html` 后，必须同步更新 `sing-box.sh` 中的 `SB_USER_MANAGER_B64` / `SB_USER_ADMIN_PAGE_B64`（LF 换行、76 列折行），并运行 `test_sb_user.py` 确认全部通过。
+
+## 10. Linux `tc` 十六进制 `classid` 与重启恢复
+- **现象**：`tc class` / `tc filter` 中的 `classid` 与 `handle` 必须使用十六进制（`1:{0x10+idx:x}` 与 `0x...` fwmark）；若用十进制 `1:{10+uid}` 会在大 ID 时超出 16 位 hex 上限报错。
+- **规避**：`sync_tuic_tc_limits()` 使用顺序 0-based 十六进制 classid/fwmark，且在 `collect_usage()` 的防火墙重建分支自动重新下发，保证 VPS 重启后 TUIC 限速不丢失；若内核不支持 `sch_htb`，失败时自动清理残留 `mangle/SBU_TC`。
+
+## 11. 独立 Nginx 的 PID 隔离与全量测速超时
+- **现象**：若使用默认 `/var/run/nginx.pid`，会与宿主机系统 Nginx 互相覆盖；且 `POST /admin/api/direct-rules/check` 并发探测 84+ 域名时若用默认 `60s` 读取超时易报 `504`。
+- **规避**：`nginx.conf` 使用 `pid /etc/sing-box/nginx.pid;`、开启 `server_tokens off;`、兜底 `location / { return 404; }`，并在 `/admin` location 配置 `proxy_read_timeout 180s;`。
+
+## 12. 前端抽屉/弹窗与滚动画布陷阱
+- **坑点 A**：抽屉 DOM 变量名为 `drawer`（不是 `drawerEl`），传错会引发 `ReferenceError` 导致保存资料失败。
+- **坑点 B**：768p 等小屏下 `dialog` 若未设 `max-height` 与 `.dialog-body { overflow-y: auto; }` 会截断底部提交按钮；可滚动容器内的 `.async-overlay` 必须对齐 `container.scrollTop`/`clientHeight`。

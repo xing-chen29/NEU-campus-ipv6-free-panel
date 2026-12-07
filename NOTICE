@@ -13,23 +13,26 @@ Upstream Projects:
    - URL: https://github.com/fscarmen/sing-box
    - License: GNU General Public License v3.0
 
-Summary of Modifications by xing-chen29 (2026-12-06):
+Summary of Modifications by xing-chen29 (2026-12-06 ~ 2026-12-07):
 - Backend (`sb-user.py`): added UTC+8 billing cycle & reset day (with short-month clamping
   and non-clearing protection), user notes/expiry dates/over-quota auto-disable & recovery,
-  atomic credential rotation, campus/normal dual subscription modes, read-only server health
-  endpoint (`GET api/system`), zero-fork IPv4/IPv6/dual-stack access detection, self-hosted
-  per-user direct rules (`GET /user/<token>/direct-rules`, `GET/PUT api/direct-rules`,
-  `PATCH api/users/<username>/direct-rules`) with eTLD+1 normalization, and 30-day daily
-  traffic history (`daily_usage` table, 35-day retention, `GET api/history`).
+  atomic credential rotation, `/admin` one-time login link + 30-day HttpOnly cookie auth,
+  campus/normal dual subscription modes, read-only server health endpoint (`GET api/system`),
+  zero-fork IPv4/IPv6/dual-stack access detection, inlined per-user direct rules with
+  eTLD+1 normalization and SSRF-safe connectivity check (`POST api/direct-rules/check`),
+  per-user server IP assignment (`35_sbuser_outbound_routes.json`), Hysteria2 + TUIC (`tc`
+  HTB + iptables/ip6tables mangle) upload/download speed limits, and 30-day daily traffic
+  history (`daily_usage` table, 35-day retention, `GET api/history`).
 - Frontend (`admin-page.html`): rebuilt into a zero-dependency Option B light/dark desktop
   console with 2x2 overview cards (60s live speed waveform, 30-day SVG bar chart, SVG donut
-  monthly quota card, 5s server health monitor), card/table user views, custom 3-step
-  calendar picker (2025-9999), and unified cross-group CSV/JSON direct-rules import/export.
-- Installer (`sing-box.sh`): updated Nginx `/user/` route regex for `direct-rules`, raised
-  `client_max_body_size` to `64k`, added `custom-direct` rule-provider to the
-  `clash-campus-free` template, updated `SCRIPT_UPDATE_URL`, and synced embedded base64
-  payloads.
-- Tests (`test_sb_user.py`): expanded unit test suite to 23 tests covering all new features
-  and embedded payload byte-equality.
+  monthly quota card, 5s server health monitor), card/table user views, IP assignment &
+  speed-limit controls, custom 3-step calendar picker (2025-9999), and unified cross-group
+  CSV/JSON direct-rules import/export with connectivity diagnostics.
+- Installer (`sing-box.sh`): updated Nginx `/user/` & `/admin` route regexes, raised
+  `client_max_body_size` to `64k`, isolated Nginx PID & hardened upgrade/reinstall cleanup,
+  updated `SCRIPT_UPDATE_URL`, `direct-whitelist` URL, and `VERSION`, and synced embedded
+  base64 payloads.
+- Tests (`test_sb_user.py`): expanded unit test suite to 28 tests covering all new features,
+  security/audit fixes, and embedded payload byte-equality.
 
 See `LICENSE` for the full GNU GPL v3.0 text and `CHANGELOG.md` for detailed release notes.

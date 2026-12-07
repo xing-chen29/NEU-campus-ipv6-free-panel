@@ -1690,6 +1690,298 @@ rules:
             server.server_close()
             thread.join(timeout=5)
 
+    def test_ip_assignment_filters_proxies_and_generates_outbound_routes(self):
+        (sb_user.SUBSCRIBE_DIR / "proxies").write_text(
+            'proxies:\n'
+            '  - {name: "hy2 [2001:db8::1]", type: hysteria2, server: 2001:db8::1, port: 11451, up: "200 Mbps", down: "1000 Mbps", password: base-password, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n'
+            '  - {name: "hy2 [2001:db8::2]", type: hysteria2, server: 2001:db8::2, port: 11451, up: "200 Mbps", down: "1000 Mbps", password: base-password, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n'
+            '  - {name: "hy2 [198.51.100.2]", type: hysteria2, server: 198.51.100.2, port: 11451, up: "200 Mbps", down: "1000 Mbps", password: base-password, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n'
+            '  - {name: "tuic [2001:db8::1]", type: tuic, server: 2001:db8::1, port: 11452, uuid: 00000000-0000-4000-8000-000000000001, password: base-password, alpn: [h3], udp-relay-mode: native, congestion-controller: bbr, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n'
+            '  - {name: "tuic [2001:db8::2]", type: tuic, server: 2001:db8::2, port: 11452, uuid: 00000000-0000-4000-8000-000000000001, password: base-password, alpn: [h3], udp-relay-mode: native, congestion-controller: bbr, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n',
+            encoding="utf-8",
+        )
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            sb_user.cmd_add(
+                conn,
+                argparse.Namespace(
+                    username="alice",
+                    quota_gb="50",
+                    assigned_ips=["2001:db8::2", "198.51.100.2"],
+                ),
+            )
+            alice = sb_user.get_user(conn, "alice")
+            proxies_txt = (sb_user.USERS_DIR / alice["token"] / "proxies").read_text(encoding="utf-8")
+            self.assertIn("server: 2001:db8::2", proxies_txt)
+            self.assertIn("server: 198.51.100.2", proxies_txt)
+            self.assertNotIn("server: 2001:db8::1", proxies_txt)
+
+            out_conf = sb_user.CONF_DIR / sb_user.OUTBOUND_ROUTES_CONF_NAME
+            self.assertTrue(out_conf.is_file())
+            out_data = json.loads(out_conf.read_text(encoding="utf-8"))
+            self.assertEqual(len(out_data["outbounds"]), 1)
+            ob = out_data["outbounds"][0]
+            self.assertEqual(ob["type"], "direct")
+            self.assertEqual(ob["inet4_bind_address"], "198.51.100.2")
+            self.assertEqual(ob["inet6_bind_address"], "2001:db8::2")
+            rule = out_data["route"]["rules"][0]
+            self.assertEqual(rule["outbound"], ob["tag"])
+            self.assertIn(f"sb-user-{alice['id']}-alice", rule["inbound"])
+            self.assertIn(f"sb-user-tuic-{alice['id']}-alice", rule["inbound"])
+
+            # Clearing assigned_ips removes the outbound routes file
+            conn.execute("UPDATE users SET assigned_ips='[]' WHERE username='alice'")
+            conn.commit()
+            sb_user.render_inbounds(conn)
+            self.assertFalse(out_conf.exists())
+
+    def test_speed_limits_hysteria2_tuic_tc_and_web_api(self):
+        (sb_user.SUBSCRIBE_DIR / "proxies").write_text(
+            'proxies:\n'
+            '  - {name: "hy2 [2001:db8::1]", type: hysteria2, server: 2001:db8::1, port: 11451, up: "200 Mbps", down: "1000 Mbps", password: base-password, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n'
+            '  - {name: "hy2 [198.51.100.2]", type: hysteria2, server: 198.51.100.2, port: 11451, up: "200 Mbps", down: "1000 Mbps", password: base-password, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n'
+            '  - {name: "tuic [2001:db8::1]", type: tuic, server: 2001:db8::1, port: 11452, uuid: 00000000-0000-4000-8000-000000000001, password: base-password, alpn: [h3], udp-relay-mode: native, congestion-controller: bbr, sni: example.com, skip-cert-verify: false, fingerprint: AA:BB}\n',
+            encoding="utf-8",
+        )
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+        server = sb_user.SbUserWebServer(("127.0.0.1", 0), sb_user.AdminWebHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        write_headers = {"Accept": "application/json", "Content-Type": "application/json", "X-SB-Admin": "1"}
+        try:
+            # Create user with speed limits + assigned IP via Web API
+            req = urllib.request.Request(
+                origin + "/admin/api/users",
+                data=json.dumps({
+                    "username": "bob",
+                    "quota_gb": 50,
+                    "down_mbps": 120,
+                    "up_mbps": 40,
+                    "assigned_ips": ["2001:db8::1"],
+                }).encode("utf-8"),
+                headers=write_headers,
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 201)
+
+            # Verify Hysteria2 server inbound direction (server up=client down, server down=client up)
+            with contextlib.closing(sb_user.connect()) as conn:
+                bob = sb_user.get_user(conn, "bob")
+            hy2_conf = json.loads(
+                (sb_user.CONF_DIR / f"30_sbuser_{bob['id']}_hysteria2_inbounds.json").read_text(encoding="utf-8")
+            )
+            inb = hy2_conf["inbounds"][0]
+            self.assertFalse(inb["ignore_client_bandwidth"])
+            self.assertEqual(inb["up_mbps"], 120)
+            self.assertEqual(inb["down_mbps"], 40)
+
+            # Verify Clash proxies line reflects client perspective
+            proxies_txt = (sb_user.USERS_DIR / bob["token"] / "proxies").read_text(encoding="utf-8")
+            self.assertIn('down: "120 Mbps"', proxies_txt)
+            self.assertIn('up: "40 Mbps"', proxies_txt)
+            self.assertNotIn("198.51.100.2", proxies_txt)
+
+            # Verify GET /admin/api/users exposes available_ips and user fields
+            with urllib.request.urlopen(origin + "/admin/api/users", timeout=5) as resp:
+                overview = json.load(resp)
+            avail = {item["ip"] for item in overview["available_ips"]}
+            self.assertEqual(avail, {"2001:db8::1", "198.51.100.2"})
+            bob_item = next(u for u in overview["users"] if u["username"] == "bob")
+            self.assertEqual(bob_item["down_mbps"], 120)
+            self.assertEqual(bob_item["up_mbps"], 40)
+            self.assertEqual(bob_item["assigned_ips"], ["2001:db8::1"])
+
+            # Verify invalid/unavailable IP is rejected with 400
+            bad_req = urllib.request.Request(
+                origin + "/admin/api/users/bob/profile",
+                data=json.dumps({"assigned_ips": ["203.0.113.99"]}).encode("utf-8"),
+                headers=write_headers,
+                method="PATCH",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as bad_err:
+                urllib.request.urlopen(bad_req, timeout=5)
+            self.assertEqual(bad_err.exception.code, 400)
+            bad_err.exception.close()
+
+            # Verify TUIC Linux tc command synthesis when DRY_RUN=False
+            recorded: list[list[str]] = []
+            orig_dry = sb_user.DRY_RUN
+            orig_exists = sb_user.command_exists
+            orig_run = sb_user.run
+            try:
+                sb_user.DRY_RUN = False
+                sb_user.command_exists = lambda name: name in {"tc", "ip", "iptables", "ip6tables"}
+                def fake_run(cmd, *, check=True, capture=False):
+                    recorded.append(list(cmd))
+                    stdout = "default via 198.51.100.1 dev eth0\n" if cmd[:3] == ["ip", "route", "show"] else ""
+                    return subprocess.CompletedProcess(cmd, 0, stdout, "")
+                sb_user.run = fake_run
+                with contextlib.closing(sb_user.connect()) as conn:
+                    sb_user.sync_tuic_tc_limits(conn)
+            finally:
+                sb_user.DRY_RUN = orig_dry
+                sb_user.command_exists = orig_exists
+                sb_user.run = orig_run
+
+            self.assertTrue(any(cmd[:3] == ["tc", "qdisc", "add"] and "htb" in cmd for cmd in recorded))
+            self.assertTrue(any(cmd[:3] == ["tc", "class", "add"] and "120mbit" in cmd for cmd in recorded))
+            self.assertTrue(any(cmd[:3] == ["tc", "filter", "add"] and "fw" in cmd for cmd in recorded))
+            self.assertTrue(any(cmd[0] == "ip6tables" and "-t" in cmd and "mangle" in cmd and str(bob["tuic_port"]) in cmd for cmd in recorded))
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_audit_tc_hex_classid_failure_cleanup_and_reboot_recovery(self):
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            sb_user.cmd_add(conn, argparse.Namespace(username="highid", quota_gb="10", down_mbps=80))
+            # Force a high autoincrement id (>9999) to verify tc hex classid never overflows 16-bit
+            conn.execute("UPDATE users SET id=12345 WHERE username='highid'")
+            conn.commit()
+
+            recorded: list[list[str]] = []
+            orig_dry = sb_user.DRY_RUN
+            orig_exists = sb_user.command_exists
+            orig_run = sb_user.run
+            try:
+                sb_user.DRY_RUN = False
+                sb_user.command_exists = lambda name: name in {"tc", "ip", "iptables", "ip6tables"}
+
+                def ok_run(cmd, *, check=True, capture=False):
+                    recorded.append(list(cmd))
+                    stdout = "default via 198.51.100.1 dev eth0\n" if cmd[:3] == ["ip", "route", "show"] else ""
+                    return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+                sb_user.run = ok_run
+                sb_user.sync_tuic_tc_limits(conn)
+                class_cmds = [c for c in recorded if c[:3] == ["tc", "class", "add"] and "80mbit" in c]
+                filter_cmds = [c for c in recorded if c[:3] == ["tc", "filter", "add"] and "fw" in c]
+                mangle_cmds = [c for c in recorded if c[0] == "iptables" and "--set-mark" in c]
+                self.assertEqual(len(class_cmds), 1)
+                self.assertIn("1:10", class_cmds[0])
+                self.assertIn("0x2710", filter_cmds[0])
+                self.assertIn("1:10", filter_cmds[0])
+                self.assertIn("0x2710", mangle_cmds[0])
+
+                # If tc qdisc add fails, orphaned mangle rules must be cleaned up
+                recorded.clear()
+                deleted_hooks: set[str] = set()
+
+                def fail_qdisc_run(cmd, *, check=True, capture=False):
+                    recorded.append(list(cmd))
+                    if cmd[:3] == ["ip", "route", "show"]:
+                        return subprocess.CompletedProcess(cmd, 0, "default via 198.51.100.1 dev eth0\n", "")
+                    if cmd[:3] == ["tc", "qdisc", "add"]:
+                        return subprocess.CompletedProcess(cmd, 2, "", "RTNETLINK answers: Operation not supported")
+                    if "-C" in cmd and sb_user.TC_MANGLE_CHAIN in cmd:
+                        rc = 1 if cmd[0] in deleted_hooks else 0
+                        return subprocess.CompletedProcess(cmd, rc, "", "")
+                    if "-D" in cmd and sb_user.TC_MANGLE_CHAIN in cmd:
+                        deleted_hooks.add(cmd[0])
+                        return subprocess.CompletedProcess(cmd, 0, "", "")
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                sb_user.run = fail_qdisc_run
+                sb_user.sync_tuic_tc_limits(conn)
+                self.assertTrue(
+                    any(c[0] == "iptables" and "-X" in c and sb_user.TC_MANGLE_CHAIN in c for c in recorded)
+                )
+
+                # Reboot recovery: collect_usage restores tc limits when counter chains are missing
+                recorded.clear()
+                sb_user.run = ok_run
+                sb_user.collect_usage(conn, render=False, enforce_policy=True)
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "80mbit" in c for c in recorded))
+            finally:
+                sb_user.DRY_RUN = orig_dry
+                sb_user.command_exists = orig_exists
+                sb_user.run = orig_run
+
+    def test_audit_proxy_synthesis_missing_up_down_ssrf_and_profile_policy(self):
+        # SSRF guard blocks IPv4-mapped IPv6 and CGNAT
+        self.assertFalse(sb_user._is_public_ip("::ffff:127.0.0.1"))
+        self.assertFalse(sb_user._is_public_ip("::ffff:169.254.169.254"))
+        self.assertFalse(sb_user._is_public_ip("100.64.0.1"))
+        self.assertTrue(sb_user._is_public_ip("1.1.1.1"))
+
+        # Proxy template without up/down fields and only one IP
+        (sb_user.SUBSCRIBE_DIR / "proxies").write_text(
+            'proxies:\n'
+            '  - {name: "hy2 [2001:db8::1]", type: hysteria2, server: 2001:db8::1, port: 11451, password: base-password}\n'
+            '  - {name: "tuic [2001:db8::1]", type: tuic, server: 2001:db8::1, port: 11452, uuid: 00000000-0000-4000-8000-000000000001, password: base-password}\n',
+            encoding="utf-8",
+        )
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            sb_user.cmd_add(
+                conn,
+                argparse.Namespace(
+                    username="extraip",
+                    quota_gb="20",
+                    assigned_ips=["198.51.100.9"],
+                    down_mbps=60,
+                    up_mbps=20,
+                ),
+            )
+            u = sb_user.get_user(conn, "extraip")
+            proxies_txt = (sb_user.USERS_DIR / u["token"] / "proxies").read_text(encoding="utf-8")
+            # Must synthesize 198.51.100.9 instead of falling back to 2001:db8::1
+            self.assertIn("server: 198.51.100.9", proxies_txt)
+            self.assertNotIn("server: 2001:db8::1", proxies_txt)
+            # Must inject up/down into Hysteria2 line even when template omitted them
+            self.assertIn('up: "20 Mbps"', proxies_txt)
+            self.assertIn('down: "60 Mbps"', proxies_txt)
+
+        # Profile PATCH setting both down_mbps and past expires_at must still enforce expiry immediately
+        server = sb_user.create_web_server(0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        write_headers = {"Accept": "application/json", "Content-Type": "application/json", "X-SB-Admin": "1"}
+        try:
+            req = urllib.request.Request(
+                origin + "/admin/api/users/extraip/profile",
+                data=json.dumps({"down_mbps": 50, "expires_at": "2020-01-01"}).encode("utf-8"),
+                headers=write_headers,
+                method="PATCH",
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+            with contextlib.closing(sb_user.connect()) as conn:
+                u2 = sb_user.get_user(conn, "extraip")
+                self.assertEqual(u2["enabled"], 0)
+                self.assertEqual(u2["disabled_reason"], "expired")
+                self.assertEqual(u2["down_mbps"], 50)
+
+                # Verify Set-Cookie includes Secure when X-Forwarded-Proto: https
+                login_tok = sb_user.create_admin_login_token(conn)
+            no_redirect = urllib.request.build_opener(urllib.request.HTTPRedirectHandler())
+
+            class _NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+
+            opener = urllib.request.build_opener(_NoRedirect())
+            https_req = urllib.request.Request(
+                f"{origin}/admin/login/{login_tok}",
+                headers={"X-Forwarded-For": "203.0.113.5", "X-Forwarded-Proto": "https"},
+            )
+            try:
+                opener.open(https_req, timeout=5)
+                self.fail("Expected 302 redirect")
+            except urllib.error.HTTPError as redir:
+                self.assertEqual(redir.code, 302)
+                self.assertIn("; Secure;", redir.headers["Set-Cookie"])
+                redir.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
 
 if __name__ == "__main__":
     unittest.main()

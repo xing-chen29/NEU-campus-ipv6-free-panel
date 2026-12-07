@@ -1,10 +1,11 @@
 # 阶段进度与交接日志
 
-## 当前状态（最近更新：2026-12-06）
-- **项目阶段**：全部功能开发、安全加固、实机联调与文档收尾均已完成，可进入长期稳定运行与按需修 Bug 维护期。
+## 当前状态（最近更新：2026-12-07）
+- **项目阶段**：已完成全部核心功能、按用户 IP 分配与双协议网速上限，以及全栈 4 层上线前全面质检与修复（`sing-box.sh` 已升级至 `v2.0.0-panel (2026.12.07)`）。
 - **验证基线**：
-  - `python -m unittest discover -s . -p "test_*.py" -v`：**24/24 全部通过**（含 `sing-box.sh` 内嵌 Base64 字节级一致性校验）。
-  - `admin-page.html` 内联 JS 经 `node --check` 语法检查通过。
+  - `python -m unittest discover -s . -p "test_*.py" -v`：**28/28 全部通过**（含 `sing-box.sh` 内嵌 Base64 字节级一致性校验）。
+  - `bash -n sing-box.sh`：exit 0；`admin-page.html` 内联 JS 经 `node --check` 语法检查通过。
+  - 临时端口 HTTP 端到端冒烟（`/admin`、`/admin/api/users` 创建/修改/删除及 `assigned_ips`、`down_mbps`/`up_mbps`）全部通过。
   - 实机 VPS（Ubuntu 20.04 / Python 3.8.2 / Nginx 独立配置）与 Clash Verge Rev 客户端实测通过。
 - **未决待办**：无阻塞项。
 
@@ -29,9 +30,13 @@
    - 保存时直接内联 `- DOMAIN-SUFFIX,<domain>,DIRECT` 到各用户订阅文件，零客户端额外轮询。
    - 内置 `POST /admin/api/direct-rules/check`（SSRF 内网拦截 + 10 线程 TCP/TLS 443/80 探测 + `www.` 回退），前端支持全局测速卡片、按分组批量检测与单站点状态/延迟徽标。
    - 附带 `neu-library-direct-rules.csv`（84 条东北大学图书馆学术库根域名）。
-6. **交互体验与写入稳定性**
-   - `validate_and_reload()` 在写接口返回 HTTP 200/201 后延迟 0.35s 异步执行 `systemctl reload sing-box`，彻底消除经由 VPS 代理访问 `/admin` 时的连接中断与透明重放问题。
-   - 创建/删除/重置/抽屉保存均具备防重入锁与极简毛玻璃加载环 → 绿色对勾过渡动画。
+6. **按用户 IP 分配与双协议网速上限**
+   - 自动发现可用公网 IPv4/IPv6；勾选专属 IP 后过滤订阅节点，并在 `35_sbuser_outbound_routes.json` 生成独立 `direct` outbound 绑定首 IPv4/IPv6；若勾选网卡存在但模板缺失的 IP 会自动克隆模板节点，不再静默回退全 IP。
+   - Hysteria2 服务端原生上下行硬限速；TUIC 通过 Linux `tc` HTB + `mangle/SBU_TC` 对下载方向限速（支持 16 进制 `classid`/`fwmark` 与重启后自动恢复，无 `tc` 环境优雅降级）。
+7. **交互体验、写入稳定性与运维脚本加固**
+   - `validate_and_reload()` 在写接口返回 HTTP 200/201 后延迟 0.35s 异步执行 `systemctl reload sing-box`（服务优雅退出时 flush 待执行的 Timer），彻底消除经由 VPS 代理访问 `/admin` 时的连接中断与透明重放问题。
+   - 创建/删除/重置/抽屉保存均具备 `state.busy` 防重入锁、`Esc`/取消按钮关闭锁、极简毛玻璃加载环 → 绿色对勾过渡动画，以及小屏弹窗滚动支持。
+   - `sing-box.sh` 已修复健康状态误进卸载重装、独立 Nginx PID (`${WORK_DIR}/nginx.pid`)、`/admin` 180s 超时与 `location / { return 404; }`、`change_config` 作用域保护、`direct-whitelist` 及报错链接指向本仓库等 P0/P1/P2 问题。
 
 ## 后续修 Bug 常用命令速查
 

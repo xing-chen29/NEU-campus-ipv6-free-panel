@@ -21,6 +21,7 @@ import contextlib
 import copy
 import datetime as dt
 import decimal
+import html
 import http.server
 import io
 import ipaddress
@@ -68,6 +69,7 @@ TZ_CN = dt.timezone(dt.timedelta(hours=8))
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LEGACY_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 MAX_NOTE_LENGTH = 64
+MAX_SPEED_MBPS = 100000
 VALID_SUB_MODES = ("campus", "normal")
 PORT_MIN = 30000
 PORT_MAX = 39999
@@ -76,12 +78,17 @@ TUIC_PORT_MAX = 49999
 COUNTER_IN = "SBU_IN"
 COUNTER_OUT = "SBU_OUT"
 COUNTER_PREFIX = "SBU"
+TC_MANGLE_CHAIN = "SBU_TC"
+TC_MARK_BASE = 10000
+OUTBOUND_ROUTES_CONF_NAME = "35_sbuser_outbound_routes.json"
 MANAGED_CONF_GLOBS = (
     "30_sbuser_*_hysteria2_inbounds.json",
     "31_sbuser_*_tuic_inbounds.json",
+    OUTBOUND_ROUTES_CONF_NAME,
 )
 USERNAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 TOKEN_RE = re.compile(r"^[a-f0-9]{64}$")
+IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 DIRECT_RULES_META_KEY = "direct_rules_json"
 DIRECT_RULE_GROUP_IDS = ("cn_papers", "en_papers", "campus_common", "custom")
@@ -227,6 +234,9 @@ def connect() -> sqlite3.Connection:
             expires_at TEXT NOT NULL DEFAULT '',
             sub_mode TEXT NOT NULL DEFAULT 'campus' CHECK (sub_mode IN ('campus', 'normal')),
             direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom"]',
+            assigned_ips TEXT NOT NULL DEFAULT '[]',
+            down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0),
+            up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0),
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -284,6 +294,18 @@ def connect() -> sqlite3.Connection:
             conn.execute(
                 "UPDATE users SET direct_rule_groups='[]' WHERE direct_rules_enabled=0"
             )
+    if "assigned_ips" not in columns:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN assigned_ips TEXT NOT NULL DEFAULT '[]'"
+        )
+    if "down_mbps" not in columns:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0)"
+        )
+    if "up_mbps" not in columns:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0)"
+        )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tuic_port "
         "ON users(tuic_port) WHERE tuic_port > 0"
@@ -443,6 +465,145 @@ def parse_sub_mode(value: object) -> str:
     if not isinstance(value, str) or value not in VALID_SUB_MODES:
         raise ManagerError("订阅模式只能是 campus 或 normal。")
     return value
+
+
+def parse_speed_mbps(value: object, label: str = "网速上限") -> int:
+    if value is None or value == "":
+        return 0
+    if isinstance(value, bool):
+        raise ManagerError(f"{label}必须是非负整数（Mbps）。")
+    if isinstance(value, int):
+        mbps = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            raise ManagerError(f"{label}必须是整数（Mbps）。")
+        mbps = int(value)
+    elif isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned:
+            return 0
+        if not re.fullmatch(r"\d+", cleaned):
+            raise ManagerError(f"{label}必须是非负整数（Mbps）。")
+        mbps = int(cleaned)
+    else:
+        raise ManagerError(f"{label}必须是非负整数（Mbps）。")
+    if mbps < 0 or mbps > MAX_SPEED_MBPS:
+        raise ManagerError(f"{label}范围必须在 0 到 {MAX_SPEED_MBPS} Mbps 之间。")
+    return mbps
+
+
+def extract_proxy_server_ip(line: str) -> str | None:
+    match = re.search(r"server:\s*([^,\}]+)", line)
+    if not match:
+        return None
+    raw = match.group(1).strip().strip("'\"").strip("[]")
+    try:
+        return str(ipaddress.ip_address(raw))
+    except ValueError:
+        return None
+
+
+_available_ips_cache: tuple[float, str, list[dict[str, str]]] | None = None
+
+
+def available_server_ips() -> list[dict[str, str]]:
+    """Discover public server IPv4/IPv6 addresses from proxy template and live NICs."""
+    global _available_ips_cache
+    now_mono = time.monotonic()
+    cache_key = str(SUBSCRIBE_DIR)
+    if (
+        not DRY_RUN
+        and _available_ips_cache is not None
+        and _available_ips_cache[1] == cache_key
+        and (now_mono - _available_ips_cache[0]) < 10.0
+    ):
+        return copy.deepcopy(_available_ips_cache[2])
+
+    seen: set[str] = set()
+    items: list[dict[str, str]] = []
+
+    def _add(raw_ip: str) -> None:
+        try:
+            addr = ipaddress.ip_address(raw_ip.strip("[] "))
+        except ValueError:
+            return
+        if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+            return
+        norm = str(addr)
+        if norm in seen:
+            return
+        seen.add(norm)
+        items.append({"ip": norm, "family": "ipv6" if addr.version == 6 else "ipv4"})
+
+    try:
+        for line in base_proxy_lines():
+            ip_val = extract_proxy_server_ip(line)
+            if ip_val:
+                _add(ip_val)
+    except ManagerError:
+        pass
+
+    if not DRY_RUN and command_exists("ip"):
+        res = run(["ip", "-o", "addr", "show", "scope", "global"], check=False, capture=True)
+        for line in res.stdout.splitlines():
+            if re.search(r"\b(?:tentative|dadfailed)\b", line):
+                continue
+            m = re.search(r"\binet6?\s+([0-9a-fA-F:.]+)/\d+", line)
+            if not m:
+                continue
+            try:
+                addr = ipaddress.ip_address(m.group(1))
+            except ValueError:
+                continue
+            if addr.is_private or not addr.is_global:
+                continue
+            _add(str(addr))
+
+    if not DRY_RUN:
+        _available_ips_cache = (now_mono, cache_key, copy.deepcopy(items))
+    return items
+
+
+def parse_assigned_ips(value: object, *, validate_available: bool = False) -> list[str]:
+    if value is None or value == "":
+        return []
+    raw_list: object = value
+    if isinstance(value, str):
+        try:
+            raw_list = json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ManagerError("assigned_ips 必须是 IP 地址数组。") from exc
+    if not isinstance(raw_list, list):
+        raise ManagerError("assigned_ips 必须是 IP 地址数组。")
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for item in raw_list:
+        if not isinstance(item, str):
+            raise ManagerError("assigned_ips 中的每一项都必须是字符串形式的 IP 地址。")
+        cleaned = item.strip().strip("[]")
+        if not cleaned:
+            continue
+        try:
+            ip_str = str(ipaddress.ip_address(cleaned))
+        except ValueError as exc:
+            raise ManagerError(f"无效的 IP 地址：{item}") from exc
+        if ip_str not in seen:
+            seen.add(ip_str)
+            normalized.append(ip_str)
+    if validate_available and normalized:
+        avail = {entry["ip"] for entry in available_server_ips()}
+        if avail:
+            unknown = [ip for ip in normalized if ip not in avail]
+            if unknown:
+                raise ManagerError(f"所选 IP 不在当前服务器可用地址列表中：{', '.join(unknown)}")
+    return normalized
+
+
+def parse_user_assigned_ips(raw: object) -> list[str]:
+    try:
+        return parse_assigned_ips(raw, validate_available=False)
+    except ManagerError:
+        return []
 
 
 def is_user_expired(row: sqlite3.Row, today: str | None = None) -> bool:
@@ -674,13 +835,18 @@ def _is_public_ip(ip_str: str) -> bool:
         ip_obj = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    return not (
-        ip_obj.is_private
-        or ip_obj.is_loopback
-        or ip_obj.is_link_local
-        or ip_obj.is_multicast
-        or ip_obj.is_reserved
-        or ip_obj.is_unspecified
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(
+        ip_obj.is_global
+        and not (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
     )
 
 
@@ -1151,14 +1317,80 @@ def customize_proxy_line(line: str, row: sqlite3.Row, name: str) -> str:
         updated = re.sub(r"uuid:\s*[^,}]+", f"uuid: {yaml_quote(tuic_uuid(row))}", updated, count=1)
     else:
         updated = re.sub(r"port:\s*[0-9]+", f"port: {row['port']}", updated, count=1)
+        user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
+        user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+        if user_up > 0:
+            updated, up_n = re.subn(
+                r'up:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                f'up: "{user_up} Mbps"',
+                updated,
+                count=1,
+            )
+            if up_n == 0 and updated.rstrip().endswith("}"):
+                updated = re.sub(r"\}\s*$", f', up: "{user_up} Mbps"}}', updated, count=1)
+        if user_down > 0:
+            updated, down_n = re.subn(
+                r'down:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                f'down: "{user_down} Mbps"',
+                updated,
+                count=1,
+            )
+            if down_n == 0 and updated.rstrip().endswith("}"):
+                updated = re.sub(r"\}\s*$", f', down: "{user_down} Mbps"}}', updated, count=1)
     updated = re.sub(r"password:\s*[^,}]+", f"password: {yaml_quote(row['password'])}", updated, count=1)
     updated = re.sub(r",?\s*ports:\s*[^,]+,\s*hop-interval:\s*[^,]+", "", updated, count=1)
     updated = re.sub(r",\s*realm-opts:\s*\{.*\}(?=\})", "", updated, count=1)
     return updated
 
 
+def _synthesize_proxy_line_for_ip(template_line: str, ip_str: str) -> str:
+    """Clone a base proxy line for an assigned NIC IP that isn't listed in subscribe/proxies."""
+    updated = re.sub(
+        r"(server:\s*)(?:\"[^\"]*\"|'[^']*'|[^,}\s]+)",
+        lambda m: f"{m.group(1)}{ip_str}",
+        template_line,
+        count=1,
+    )
+    name_match = re.search(r'name:\s*"([^"]*)"', updated)
+    if name_match:
+        old_name = name_match.group(1)
+        if re.search(r"\[[^\]]+\]", old_name):
+            new_name = re.sub(r"\[[^\]]+\]", f"[{ip_str}]", old_name, count=1)
+        else:
+            new_name = f"{old_name} [{ip_str}]"
+        updated = re.sub(r'name:\s*"[^"]*"', f"name: {yaml_quote(new_name)}", updated, count=1)
+    return updated
+
+
 def user_proxy_lines(row: sqlite3.Row, everyone: list[sqlite3.Row]) -> list[str]:
     base_lines = base_proxy_lines()
+    assigned_raw = row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
+    assigned_list = parse_user_assigned_ips(assigned_raw)
+    if assigned_list:
+        assigned_set = set(assigned_list)
+        filtered = [line for line in base_lines if extract_proxy_server_ip(line) in assigned_set]
+        covered_ips = {
+            ip for line in filtered for ip in (extract_proxy_server_ip(line),) if ip is not None
+        }
+        missing_ips = [ip for ip in assigned_list if ip not in covered_ips]
+        if missing_ips:
+            hy2_tpl = next((line for line in base_lines if "type: hysteria2" in line), None)
+            tuic_tpl = next((line for line in base_lines if "type: tuic" in line), None)
+            for ip_str in missing_ips:
+                if hy2_tpl is not None:
+                    filtered.append(_synthesize_proxy_line_for_ip(hy2_tpl, ip_str))
+                if tuic_tpl is not None:
+                    filtered.append(_synthesize_proxy_line_for_ip(tuic_tpl, ip_str))
+        if filtered:
+            v6_lines = [
+                line for line in filtered
+                if (extract_proxy_server_ip(line) or "").find(":") != -1
+            ]
+            v4_lines = [
+                line for line in filtered
+                if (extract_proxy_server_ip(line) or "").find(":") == -1
+            ]
+            base_lines = v6_lines + v4_lines
     result = []
     for index, line in enumerate(base_lines, 1):
         match = re.search(r'name:\s*"([^"]*)"', line)
@@ -1416,9 +1648,12 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
     tuic_base_result = find_base_tuic_config()
     tuic_base = tuic_base_result[1] if tuic_base_result is not None else None
     expected: set[Path] = set()
+    custom_outbounds: list[dict[str, object]] = []
+    custom_route_rules: list[dict[str, object]] = []
     for row in active_users(conn):
+        hy2_tag = f"sb-user-{row['id']}-{row['username']}"
         inbound = copy.deepcopy(base)
-        inbound["tag"] = f"sb-user-{row['id']}-{row['username']}"
+        inbound["tag"] = hy2_tag
         # The base inbound is kept on loopback as an internal template in
         # strict mode.  Managed users must explicitly listen on the public
         # dual-stack address; omitting `listen` makes sing-box use loopback.
@@ -1426,12 +1661,31 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
         inbound["listen_port"] = row["port"]
         inbound["users"] = [{"name": row["username"], "password": row["password"]}]
         inbound.pop("realm", None)
+        # Hysteria2 server bandwidth direction:
+        # server up_mbps caps client download; server down_mbps caps client upload.
+        user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+        user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
+        if user_down > 0 or user_up > 0:
+            inbound["ignore_client_bandwidth"] = False
+            if user_down > 0:
+                inbound["up_mbps"] = user_down
+            else:
+                inbound.pop("up_mbps", None)
+            if user_up > 0:
+                inbound["down_mbps"] = user_up
+            else:
+                inbound.pop("down_mbps", None)
+        else:
+            inbound.pop("up_mbps", None)
+            inbound.pop("down_mbps", None)
         target = CONF_DIR / f"30_sbuser_{row['id']}_hysteria2_inbounds.json"
         expected.add(target)
         atomic_write(target, json.dumps({"inbounds": [inbound]}, ensure_ascii=False, indent=2) + "\n")
+        inbound_tags = [hy2_tag]
         if tuic_base is not None:
+            tuic_tag = f"sb-user-tuic-{row['id']}-{row['username']}"
             tuic_inbound = copy.deepcopy(tuic_base)
-            tuic_inbound["tag"] = f"sb-user-tuic-{row['id']}-{row['username']}"
+            tuic_inbound["tag"] = tuic_tag
             tuic_inbound["listen"] = "::"
             tuic_inbound["listen_port"] = row["tuic_port"]
             tuic_inbound["users"] = [{
@@ -1445,6 +1699,36 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
                 tuic_target,
                 json.dumps({"inbounds": [tuic_inbound]}, ensure_ascii=False, indent=2) + "\n",
             )
+            inbound_tags.append(tuic_tag)
+        assigned_ips = parse_user_assigned_ips(
+            row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
+        )
+        if assigned_ips:
+            v4_bind = next((ip for ip in assigned_ips if ipaddress.ip_address(ip).version == 4), None)
+            v6_bind = next((ip for ip in assigned_ips if ipaddress.ip_address(ip).version == 6), None)
+            if v4_bind or v6_bind:
+                out_tag = f"sb-out-{row['id']}-{row['username']}"
+                out_obj: dict[str, object] = {"type": "direct", "tag": out_tag}
+                if v4_bind:
+                    out_obj["inet4_bind_address"] = v4_bind
+                if v6_bind:
+                    out_obj["inet6_bind_address"] = v6_bind
+                custom_outbounds.append(out_obj)
+                custom_route_rules.append({"inbound": inbound_tags, "outbound": out_tag})
+    out_routes_path = CONF_DIR / OUTBOUND_ROUTES_CONF_NAME
+    if custom_outbounds:
+        expected.add(out_routes_path)
+        atomic_write(
+            out_routes_path,
+            json.dumps(
+                {"outbounds": custom_outbounds, "route": {"rules": custom_route_rules}},
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+        )
+    else:
+        out_routes_path.unlink(missing_ok=True)
     for pattern in MANAGED_CONF_GLOBS:
         for path in CONF_DIR.glob(pattern):
             if path not in expected:
@@ -1588,7 +1872,9 @@ def firewall_close(port: int) -> None:
                 continue
             comment = f"Sing-box multi-user {port}"
             rule = ["INPUT", "-p", "udp", "--dport", str(port), "-m", "comment", "--comment", comment, "-j", "ACCEPT"]
-            while run([tool, "-C", *rule], check=False).returncode == 0:
+            for _ in range(64):
+                if run([tool, "-C", *rule], check=False).returncode != 0:
+                    break
                 run([tool, "-D", *rule], check=False)
 
 
@@ -1628,10 +1914,108 @@ def remove_counter_rules() -> None:
         if not command_exists(tool):
             continue
         for hook, chain in (("INPUT", COUNTER_IN), ("OUTPUT", COUNTER_OUT)):
-            while run([tool, "-C", hook, "-j", chain], check=False).returncode == 0:
+            for _ in range(64):
+                if run([tool, "-C", hook, "-j", chain], check=False).returncode != 0:
+                    break
                 run([tool, "-D", hook, "-j", chain], check=False)
             run([tool, "-F", chain], check=False)
             run([tool, "-X", chain], check=False)
+
+
+def default_network_interface() -> str | None:
+    if DRY_RUN or not command_exists("ip"):
+        return None
+    for cmd in (["ip", "route", "show", "default"], ["ip", "-6", "route", "show", "default"]):
+        res = run(cmd, check=False, capture=True)
+        match = re.search(r"\bdev\s+([^\s]+)", res.stdout)
+        if match and IFACE_RE.fullmatch(match.group(1)):
+            return match.group(1)
+    return None
+
+
+def tc_supported() -> bool:
+    if DRY_RUN:
+        return False
+    return command_exists("tc") and command_exists("ip") and default_network_interface() is not None
+
+
+def remove_tuic_tc_limits() -> None:
+    if DRY_RUN:
+        return
+    for tool in ("iptables", "ip6tables"):
+        if not command_exists(tool):
+            continue
+        for _ in range(64):
+            if run([tool, "-t", "mangle", "-C", "OUTPUT", "-j", TC_MANGLE_CHAIN], check=False).returncode != 0:
+                break
+            run([tool, "-t", "mangle", "-D", "OUTPUT", "-j", TC_MANGLE_CHAIN], check=False)
+        run([tool, "-t", "mangle", "-F", TC_MANGLE_CHAIN], check=False)
+        run([tool, "-t", "mangle", "-X", TC_MANGLE_CHAIN], check=False)
+    iface = default_network_interface()
+    if iface and command_exists("tc"):
+        cur = run(["tc", "qdisc", "show", "dev", iface], check=False, capture=True)
+        if "qdisc htb 1:" in cur.stdout:
+            run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
+
+
+def sync_tuic_tc_limits(conn: sqlite3.Connection) -> None:
+    """Apply Linux tc HTB egress shaping (client download cap) for TUIC ports via fw marks."""
+    if DRY_RUN:
+        return
+    limited = [
+        row
+        for row in active_users(conn)
+        if row["tuic_port"] and ("down_mbps" in row.keys() and int(row["down_mbps"]) > 0)
+    ]
+    if not limited:
+        remove_tuic_tc_limits()
+        return
+    iface = default_network_interface()
+    if not iface or not command_exists("tc"):
+        return
+    for tool in ("iptables", "ip6tables"):
+        if not command_exists(tool):
+            continue
+        if run([tool, "-t", "mangle", "-N", TC_MANGLE_CHAIN], check=False).returncode != 0:
+            run([tool, "-t", "mangle", "-F", TC_MANGLE_CHAIN], check=False)
+        if run([tool, "-t", "mangle", "-C", "OUTPUT", "-j", TC_MANGLE_CHAIN], check=False).returncode != 0:
+            run([tool, "-t", "mangle", "-I", "OUTPUT", "1", "-j", TC_MANGLE_CHAIN], check=False)
+        for idx, row in enumerate(limited):
+            mark_hex = f"0x{TC_MARK_BASE + idx:x}"
+            run(
+                [
+                    tool, "-t", "mangle", "-A", TC_MANGLE_CHAIN,
+                    "-p", "udp", "--sport", str(row["tuic_port"]),
+                    "-j", "MARK", "--set-mark", mark_hex,
+                ],
+                check=False,
+            )
+    run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
+    if run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "htb", "default", "1"], check=False).returncode != 0:
+        remove_tuic_tc_limits()
+        return
+    run(["tc", "class", "add", "dev", iface, "parent", "1:", "classid", "1:1", "htb", "rate", "10gbit", "ceil", "10gbit"], check=False)
+    for idx, row in enumerate(limited):
+        down_mbps = int(row["down_mbps"])
+        # Linux tc classid minor numbers are 16-bit hex (0x0001..0xffff).
+        class_id = f"1:{0x10 + idx:x}"
+        mark_hex = f"0x{TC_MARK_BASE + idx:x}"
+        rate = f"{down_mbps}mbit"
+        run(
+            [
+                "tc", "class", "add", "dev", iface, "parent", "1:",
+                "classid", class_id, "htb", "rate", rate, "ceil", rate,
+            ],
+            check=False,
+        )
+        run(
+            [
+                "tc", "filter", "add", "dev", iface, "parent", "1:",
+                "protocol", "all", "prio", "1", "handle", mark_hex,
+                "fw", "flowid", class_id,
+            ],
+            check=False,
+        )
 
 
 def read_counters() -> tuple[dict[int, dict[str, int]], set[tuple[int, str]]]:
@@ -1855,6 +2239,7 @@ def collect_usage(
                 for port in user_ports(row):
                     firewall_open(port)
             sync_counter_rules(conn)
+            sync_tuic_tc_limits(conn)
         policy_changed, policy_removed_ports = enforce_user_policies(conn)
         if policy_changed:
             state_changed = True
@@ -1937,6 +2322,7 @@ def apply_runtime(conn: sqlite3.Connection, removed_ports: list[int] | None = No
         for port in user_ports(row):
             firewall_open(port)
     sync_counter_rules(conn)
+    sync_tuic_tc_limits(conn)
 
 
 def get_user(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
@@ -2043,6 +2429,7 @@ def cmd_init(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
         for port in user_ports(row):
             firewall_open(port)
     sync_counter_rules(conn)
+    sync_tuic_tc_limits(conn)
     validate_and_reload()
     print(f"多用户数据库已就绪：{DB_PATH}")
 
@@ -2055,6 +2442,12 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     note = parse_note(getattr(args, "note", ""))
     expires_at = "" if is_admin else parse_expires_at(getattr(args, "expires_at", ""))
     sub_mode = parse_sub_mode(getattr(args, "sub_mode", "campus"))
+    assigned_ips = parse_assigned_ips(
+        getattr(args, "assigned_ips", []),
+        validate_available=bool(getattr(args, "validate_assigned_ips", False)),
+    )
+    down_mbps = parse_speed_mbps(getattr(args, "down_mbps", 0), "下载上限")
+    up_mbps = parse_speed_mbps(getattr(args, "up_mbps", 0), "上传上限")
     enabled = 0 if (not is_admin and expires_at and today_cn_str() > expires_at) else 1
     disabled_reason = "expired" if enabled == 0 else ""
     stamp = now_iso()
@@ -2062,8 +2455,8 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         conn.execute(
             """INSERT INTO users
                (username,is_admin,token,password,port,quota_bytes,enabled,disabled_reason,
-                note,expires_at,sub_mode,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                note,expires_at,sub_mode,assigned_ips,down_mbps,up_mbps,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 args.username,
                 is_admin,
@@ -2076,6 +2469,9 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
                 note,
                 expires_at,
                 sub_mode,
+                json.dumps(assigned_ips, separators=(",", ":")),
+                down_mbps,
+                up_mbps,
                 stamp,
                 stamp,
             ),
@@ -2241,6 +2637,7 @@ def cmd_cleanup(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
         for port in user_ports(row, include_stale_tuic=True):
             firewall_close(port)
     remove_counter_rules()
+    remove_tuic_tc_limits()
 
 
 def measure_speeds(
@@ -2474,6 +2871,11 @@ def web_user_payload(
         "expires_at": "" if row["is_admin"] else row["expires_at"],
         "sub_mode": row["sub_mode"],
         "direct_rule_groups": parse_user_direct_rule_groups(direct_groups_raw),
+        "assigned_ips": parse_user_assigned_ips(
+            row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
+        ),
+        "down_mbps": int(row["down_mbps"]) if "down_mbps" in row.keys() else 0,
+        "up_mbps": int(row["up_mbps"]) if "up_mbps" in row.keys() else 0,
         "access_stack": access_stack,
         "last_access_stack": last_access_stack,
         "hysteria2_port": row["port"],
@@ -2513,6 +2915,8 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         "server_monthly_quota_bytes": monthly_quota,
         "server_monthly_quota_tb": round(monthly_quota / TIB, 6),
         "server_monthly_remaining_bytes": max(monthly_quota - total_used, 0),
+        "available_ips": available_server_ips(),
+        "tc_supported": tc_supported(),
         "totals": {
             "user_count": len(rows),
             "upload_bytes": total_up,
@@ -2608,6 +3012,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             return False
         return not any(self.headers.get(header) for header in self.proxy_headers)
 
+    def _is_https_request(self) -> bool:
+        return (self.headers.get("X-Forwarded-Proto") or "").strip().lower() == "https"
+
     def _session_cookie(self) -> str:
         raw_cookie = self.headers.get("Cookie") or ""
         for part in raw_cookie.split(";"):
@@ -2626,7 +3033,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         return row
 
     def _send_login_required_page(self, message: str) -> None:
-        html = (
+        page_html = (
             "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             "<title>需要管理员授权</title><style>"
@@ -2639,12 +3046,12 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             "font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;}"
             "</style></head><body><div class='card'>"
             "<h1>管理控制台未登录</h1>"
-            f"<p>{message}</p>"
+            f"<p>{html.escape(message)}</p>"
             "<p>请在 VPS 终端执行以下命令获取一次性登录链接（点击后本浏览器将保持 30 天免密访问 <code>/admin</code>）：</p>"
             "<code>sb-user login-url</code>"
             "</div></body></html>"
         ).encode("utf-8")
-        self._send_bytes(403, html, "text/html; charset=utf-8")
+        self._send_bytes(403, page_html, "text/html; charset=utf-8")
 
     def _authenticate_subscription(self, conn: sqlite3.Connection, token: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM users WHERE token=?", (token,)).fetchone()
@@ -2744,9 +3151,10 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             if not session_id:
                 self._send_login_required_page("该一次性登录链接已过期或已被使用，请重新生成。")
                 return
+            secure_attr = "; Secure" if self._is_https_request() else ""
             cookie_val = (
                 f"{ADMIN_SESSION_COOKIE}={session_id}; Path=/admin; "
-                f"HttpOnly; SameSite=Lax; Max-Age={ADMIN_SESSION_TTL_SECONDS}"
+                f"HttpOnly; SameSite=Lax{secure_attr}; Max-Age={ADMIN_SESSION_TTL_SECONDS}"
             )
             self._send_bytes(
                 302,
@@ -2762,7 +3170,8 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             with process_lock():
                 with contextlib.closing(connect()) as conn:
                     revoke_admin_session(conn, sid)
-            clear_cookie = f"{ADMIN_SESSION_COOKIE}=; Path=/admin; HttpOnly; SameSite=Lax; Max-Age=0"
+            secure_attr = "; Secure" if self._is_https_request() else ""
+            clear_cookie = f"{ADMIN_SESSION_COOKIE}=; Path=/admin; HttpOnly; SameSite=Lax{secure_attr}; Max-Age=0"
             body = json.dumps({"ok": True}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             self._send_bytes(200, body, "application/json; charset=utf-8", {"Set-Cookie": clear_cookie})
             return
@@ -2773,10 +3182,11 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
 
         if self.command == "GET" and resource == "page":
             try:
-                with self._admin_connection():
-                    if not ADMIN_PAGE_PATH.is_file():
-                        raise WebRequestError(503, "管理员页面尚未安装。")
-                    self._send_bytes(200, ADMIN_PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
+                with self._admin_readonly_connection():
+                    pass
+                if not ADMIN_PAGE_PATH.is_file():
+                    raise WebRequestError(503, "管理员页面尚未安装。")
+                self._send_bytes(200, ADMIN_PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
             except WebRequestError as exc:
                 if exc.status == 403:
                     self._send_login_required_page(str(exc))
@@ -2786,7 +3196,8 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
 
         if resource == "api/system" and self.command == "GET":
             with self._admin_readonly_connection():
-                payload = web_system_payload()
+                pass
+            payload = web_system_payload()
             self._send_json(200, payload)
             return
 
@@ -2815,7 +3226,8 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             if not isinstance(domains, list):
                 raise WebRequestError(400, "domains 必须是字符串列表。")
             with self._admin_readonly_connection():
-                payload = check_direct_domains(domains)
+                pass
+            payload = check_direct_domains(domains)
             self._send_json(200, payload)
             return
 
@@ -2849,6 +3261,13 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             note = parse_note(data.get("note", "")) if "note" in data else ""
             expires_at = parse_expires_at(data.get("expires_at", "")) if "expires_at" in data else ""
             sub_mode = parse_sub_mode(data.get("sub_mode", "campus")) if "sub_mode" in data else "campus"
+            assigned_ips = (
+                parse_assigned_ips(data.get("assigned_ips", []), validate_available=True)
+                if "assigned_ips" in data
+                else []
+            )
+            down_mbps = parse_speed_mbps(data.get("down_mbps", 0), "下载上限") if "down_mbps" in data else 0
+            up_mbps = parse_speed_mbps(data.get("up_mbps", 0), "上传上限") if "up_mbps" in data else 0
             with self._admin_connection() as (conn, _admin):
                 if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                     raise WebRequestError(409, "用户已存在。")
@@ -2861,6 +3280,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         note=note,
                         expires_at=expires_at,
                         sub_mode=sub_mode,
+                        assigned_ips=assigned_ips,
+                        down_mbps=down_mbps,
+                        up_mbps=up_mbps,
                     ),
                 )
             self._send_json(201, {"ok": True})
@@ -2976,6 +3398,13 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         updates["expires_at"] = "" if row["is_admin"] else parse_expires_at(data.get("expires_at"))
                     if "sub_mode" in data:
                         updates["sub_mode"] = parse_sub_mode(data.get("sub_mode"))
+                    if "assigned_ips" in data:
+                        parsed_ips = parse_assigned_ips(data.get("assigned_ips"), validate_available=True)
+                        updates["assigned_ips"] = json.dumps(parsed_ips, separators=(",", ":"))
+                    if "down_mbps" in data:
+                        updates["down_mbps"] = parse_speed_mbps(data.get("down_mbps"), "下载上限")
+                    if "up_mbps" in data:
+                        updates["up_mbps"] = parse_speed_mbps(data.get("up_mbps"), "上传上限")
                     if not updates:
                         raise WebRequestError(400, "请至少提供一个要修改的用户属性。")
                     collect_usage(conn, render=False, enforce_policy=False)
@@ -2988,14 +3417,14 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     conn.commit()
                     updated = get_user(conn, username)
                     recovered = maybe_recover_user(conn, updated)
-                    if recovered:
-                        apply_runtime(conn)
-                    else:
-                        policy_changed, removed_ports = enforce_user_policies(conn)
-                        if policy_changed:
-                            apply_runtime(conn, removed_ports=removed_ports or None)
-                        elif any(k in updates for k in ("quota_bytes", "expires_at", "sub_mode")):
-                            render_subscriptions(conn)
+                    policy_changed, removed_ports = (
+                        (False, []) if recovered else enforce_user_policies(conn)
+                    )
+                    needs_runtime = any(k in updates for k in ("assigned_ips", "down_mbps", "up_mbps"))
+                    if recovered or policy_changed or needs_runtime:
+                        apply_runtime(conn, removed_ports=removed_ports or None)
+                    elif any(k in updates for k in ("quota_bytes", "expires_at", "sub_mode")):
+                        render_subscriptions(conn)
             self._send_json(200, {"ok": True})
             return
 
@@ -3057,6 +3486,18 @@ def cmd_web(args: argparse.Namespace) -> None:
         pass
     finally:
         server.server_close()
+        pending_timer: threading.Timer | None = None
+        with _reload_timer_lock:
+            if _reload_timer is not None:
+                pending_timer = _reload_timer
+                _reload_timer = None
+                pending_timer.cancel()
+        if pending_timer is not None and not DRY_RUN:
+            try:
+                with process_lock():
+                    reload_sing_box()
+            except Exception:
+                pass
 
 
 def build_parser() -> argparse.ArgumentParser:
