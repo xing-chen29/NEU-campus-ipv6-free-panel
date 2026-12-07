@@ -64,7 +64,23 @@ SERVER_QUOTA_META_KEY = "server_monthly_quota_bytes"
 TRAFFIC_MONTH_META_KEY = "traffic_cycle_month"
 BILLING_RESET_DAY_META_KEY = "billing_reset_day"
 AUTO_DISABLE_META_KEY = "auto_disable_over_quota"
+QOS_ENABLED_META_KEY = "qos_enabled"
+QOS_TOTAL_MBPS_META_KEY = "qos_total_mbps"
+QOS_PROFILE_META_KEY = "qos_profile"
 DEFAULT_BILLING_RESET_DAY = 1
+DEFAULT_QOS_TOTAL_MBPS = 500
+MIN_QOS_TOTAL_MBPS = 10
+MAX_QOS_TOTAL_MBPS = 10000
+DEFAULT_QOS_PROFILE = "balanced"
+QOS_PROFILES: dict[str, dict[str, object]] = {
+    "balanced": {"label": "均衡", "admin": 45, "vip": 35, "standard": 20},
+    "admin_first": {"label": "管理员优先", "admin": 60, "vip": 25, "standard": 15},
+    "dual_high": {"label": "高优双保", "admin": 40, "vip": 45, "standard": 15},
+    "fair": {"label": "多人平分", "admin": 34, "vip": 33, "standard": 33},
+}
+QOS_WEIGHTS: dict[str, int] = {"admin": 45, "vip": 35, "standard": 20}
+VALID_PRIORITIES = ("admin", "vip", "standard")
+VALID_NON_ADMIN_PRIORITIES = ("vip", "standard")
 TZ_CN = dt.timezone(dt.timedelta(hours=8))
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LEGACY_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
@@ -237,6 +253,7 @@ def connect() -> sqlite3.Connection:
             assigned_ips TEXT NOT NULL DEFAULT '[]',
             down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0),
             up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0),
+            priority TEXT NOT NULL DEFAULT 'standard' CHECK (priority IN ('admin', 'vip', 'standard')),
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -306,6 +323,17 @@ def connect() -> sqlite3.Connection:
         conn.execute(
             "ALTER TABLE users ADD COLUMN up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0)"
         )
+    if "priority" not in columns:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN priority TEXT NOT NULL DEFAULT 'standard' "
+            "CHECK (priority IN ('admin', 'vip', 'standard'))"
+        )
+        conn.execute(
+            "UPDATE users SET priority='admin', down_mbps=0, up_mbps=0, assigned_ips='[]' WHERE is_admin=1"
+        )
+        conn.execute(
+            "UPDATE users SET priority='standard' WHERE is_admin=0"
+        )
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_tuic_port "
         "ON users(tuic_port) WHERE tuic_port > 0"
@@ -321,6 +349,18 @@ def connect() -> sqlite3.Connection:
     conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
         (AUTO_DISABLE_META_KEY, "0"),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (QOS_ENABLED_META_KEY, "1"),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (QOS_TOTAL_MBPS_META_KEY, str(DEFAULT_QOS_TOTAL_MBPS)),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (QOS_PROFILE_META_KEY, DEFAULT_QOS_PROFILE),
     )
     conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
@@ -465,6 +505,36 @@ def parse_sub_mode(value: object) -> str:
     if not isinstance(value, str) or value not in VALID_SUB_MODES:
         raise ManagerError("订阅模式只能是 campus 或 normal。")
     return value
+
+
+def parse_priority(value: object, *, is_admin: bool = False) -> str:
+    if is_admin:
+        if value is None or value == "" or value == "admin":
+            return "admin"
+        raise ManagerError("管理员享有最高优先级，不受限速、IP 分配、分级或到期限制。")
+    if value is None or value == "":
+        return "standard"
+    if not isinstance(value, str) or value not in VALID_NON_ADMIN_PRIORITIES:
+        raise ManagerError("普通用户优先级只能是 vip 或 standard。")
+    return value
+
+
+def parse_qos_total_mbps(value: object) -> int:
+    if isinstance(value, bool):
+        raise ManagerError(f"服务器出站总带宽基准必须是 {MIN_QOS_TOTAL_MBPS} 到 {MAX_QOS_TOTAL_MBPS} 之间的整数（Mbps）。")
+    if isinstance(value, int):
+        mbps = value
+    elif isinstance(value, float):
+        if not value.is_integer():
+            raise ManagerError(f"服务器出站总带宽基准必须是 {MIN_QOS_TOTAL_MBPS} 到 {MAX_QOS_TOTAL_MBPS} 之间的整数（Mbps）。")
+        mbps = int(value)
+    elif isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        mbps = int(value.strip())
+    else:
+        raise ManagerError(f"服务器出站总带宽基准必须是 {MIN_QOS_TOTAL_MBPS} 到 {MAX_QOS_TOTAL_MBPS} 之间的整数（Mbps）。")
+    if not MIN_QOS_TOTAL_MBPS <= mbps <= MAX_QOS_TOTAL_MBPS:
+        raise ManagerError(f"服务器出站总带宽基准必须是 {MIN_QOS_TOTAL_MBPS} 到 {MAX_QOS_TOTAL_MBPS} 之间的整数（Mbps）。")
+    return mbps
 
 
 def parse_speed_mbps(value: object, label: str = "网速上限") -> int:
@@ -695,6 +765,81 @@ def set_auto_disable_over_quota(conn: sqlite3.Connection, enabled: bool) -> None
         "INSERT INTO meta(key,value) VALUES (?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
         (AUTO_DISABLE_META_KEY, "1" if enabled else "0"),
+    )
+    conn.commit()
+
+
+def qos_enabled(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (QOS_ENABLED_META_KEY,)
+    ).fetchone()
+    if row is None:
+        return True
+    return row["value"] == "1"
+
+
+def set_qos_enabled(conn: sqlite3.Connection, enabled: bool) -> None:
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (QOS_ENABLED_META_KEY, "1" if enabled else "0"),
+    )
+    conn.commit()
+
+
+def qos_total_mbps(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (QOS_TOTAL_MBPS_META_KEY,)
+    ).fetchone()
+    try:
+        value = int(row["value"]) if row is not None else DEFAULT_QOS_TOTAL_MBPS
+    except (TypeError, ValueError):
+        value = DEFAULT_QOS_TOTAL_MBPS
+    if not MIN_QOS_TOTAL_MBPS <= value <= MAX_QOS_TOTAL_MBPS:
+        value = DEFAULT_QOS_TOTAL_MBPS
+    return value
+
+
+def set_qos_total_mbps(conn: sqlite3.Connection, mbps: int) -> None:
+    valid = parse_qos_total_mbps(mbps)
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (QOS_TOTAL_MBPS_META_KEY, str(valid)),
+    )
+    conn.commit()
+
+
+def parse_qos_profile(value: object) -> str:
+    if not isinstance(value, str) or value not in QOS_PROFILES:
+        raise ManagerError("qos_profile 必须是 balanced、admin_first、dual_high 或 fair。")
+    return value
+
+
+def qos_weights_for(profile: str) -> dict[str, int]:
+    spec = QOS_PROFILES.get(profile, QOS_PROFILES[DEFAULT_QOS_PROFILE])
+    return {
+        "admin": int(spec["admin"]),
+        "vip": int(spec["vip"]),
+        "standard": int(spec["standard"]),
+    }
+
+
+def qos_profile(conn: sqlite3.Connection) -> str:
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (QOS_PROFILE_META_KEY,)
+    ).fetchone()
+    if row is not None and row["value"] in QOS_PROFILES:
+        return row["value"]
+    return DEFAULT_QOS_PROFILE
+
+
+def set_qos_profile(conn: sqlite3.Connection, profile: str) -> None:
+    valid = parse_qos_profile(profile)
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (QOS_PROFILE_META_KEY, valid),
     )
     conn.commit()
 
@@ -1317,26 +1462,27 @@ def customize_proxy_line(line: str, row: sqlite3.Row, name: str) -> str:
         updated = re.sub(r"uuid:\s*[^,}]+", f"uuid: {yaml_quote(tuic_uuid(row))}", updated, count=1)
     else:
         updated = re.sub(r"port:\s*[0-9]+", f"port: {row['port']}", updated, count=1)
-        user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
-        user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
-        if user_up > 0:
-            updated, up_n = re.subn(
-                r'up:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
-                f'up: "{user_up} Mbps"',
-                updated,
-                count=1,
-            )
-            if up_n == 0 and updated.rstrip().endswith("}"):
-                updated = re.sub(r"\}\s*$", f', up: "{user_up} Mbps"}}', updated, count=1)
-        if user_down > 0:
-            updated, down_n = re.subn(
-                r'down:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
-                f'down: "{user_down} Mbps"',
-                updated,
-                count=1,
-            )
-            if down_n == 0 and updated.rstrip().endswith("}"):
-                updated = re.sub(r"\}\s*$", f', down: "{user_down} Mbps"}}', updated, count=1)
+        if not row["is_admin"]:
+            user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
+            user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+            if user_up > 0:
+                updated, up_n = re.subn(
+                    r'up:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                    f'up: "{user_up} Mbps"',
+                    updated,
+                    count=1,
+                )
+                if up_n == 0 and updated.rstrip().endswith("}"):
+                    updated = re.sub(r"\}\s*$", f', up: "{user_up} Mbps"}}', updated, count=1)
+            if user_down > 0:
+                updated, down_n = re.subn(
+                    r'down:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                    f'down: "{user_down} Mbps"',
+                    updated,
+                    count=1,
+                )
+                if down_n == 0 and updated.rstrip().endswith("}"):
+                    updated = re.sub(r"\}\s*$", f', down: "{user_down} Mbps"}}', updated, count=1)
     updated = re.sub(r"password:\s*[^,}]+", f"password: {yaml_quote(row['password'])}", updated, count=1)
     updated = re.sub(r",?\s*ports:\s*[^,]+,\s*hop-interval:\s*[^,]+", "", updated, count=1)
     updated = re.sub(r",\s*realm-opts:\s*\{.*\}(?=\})", "", updated, count=1)
@@ -1364,7 +1510,7 @@ def _synthesize_proxy_line_for_ip(template_line: str, ip_str: str) -> str:
 
 def user_proxy_lines(row: sqlite3.Row, everyone: list[sqlite3.Row]) -> list[str]:
     base_lines = base_proxy_lines()
-    assigned_raw = row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
+    assigned_raw = "[]" if row["is_admin"] else (row["assigned_ips"] if "assigned_ips" in row.keys() else "[]")
     assigned_list = parse_user_assigned_ips(assigned_raw)
     if assigned_list:
         assigned_set = set(assigned_list)
@@ -1663,8 +1809,9 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
         inbound.pop("realm", None)
         # Hysteria2 server bandwidth direction:
         # server up_mbps caps client download; server down_mbps caps client upload.
-        user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
-        user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
+        # Admin always enjoys unlimited speed and unrestricted IPs.
+        user_down = 0 if row["is_admin"] else (int(row["down_mbps"]) if "down_mbps" in row.keys() else 0)
+        user_up = 0 if row["is_admin"] else (int(row["up_mbps"]) if "up_mbps" in row.keys() else 0)
         if user_down > 0 or user_up > 0:
             inbound["ignore_client_bandwidth"] = False
             if user_down > 0:
@@ -1700,8 +1847,12 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
                 json.dumps({"inbounds": [tuic_inbound]}, ensure_ascii=False, indent=2) + "\n",
             )
             inbound_tags.append(tuic_tag)
-        assigned_ips = parse_user_assigned_ips(
-            row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
+        assigned_ips = (
+            []
+            if row["is_admin"]
+            else parse_user_assigned_ips(
+                row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
+            )
         )
         if assigned_ips:
             v4_bind = next((ip for ip in assigned_ips if ipaddress.ip_address(ip).version == 4), None)
@@ -1958,14 +2109,139 @@ def remove_tuic_tc_limits() -> None:
             run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
 
 
-def sync_tuic_tc_limits(conn: sqlite3.Connection) -> None:
-    """Apply Linux tc HTB egress shaping (client download cap) for TUIC ports via fw marks."""
+def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
+    """Apply 3-tier HTB + prio 0/1/2 + fq_codel QoS across Hy2/TUIC ports (or TUIC-only caps when QoS is off)."""
     if DRY_RUN:
         return
+    users = active_users(conn)
+    if qos_enabled(conn):
+        iface = default_network_interface()
+        if not iface or not command_exists("tc"):
+            return
+        total = qos_total_mbps(conn)
+        admin_users = [row for row in users if row["is_admin"]]
+        vip_users = [
+            row for row in users
+            if not row["is_admin"]
+            and (row["priority"] if "priority" in row.keys() else "standard") == "vip"
+        ]
+        std_users = [
+            row for row in users
+            if not row["is_admin"]
+            and (row["priority"] if "priority" in row.keys() else "standard") != "vip"
+        ]
+        weights = qos_weights_for(qos_profile(conn))
+        sys_rate = max(10, total // 10)
+        admin_rate = max(1, (total * weights["admin"]) // 100)
+        vip_rate = max(1, (total * weights["vip"]) // 100)
+        std_rate = max(1, total - admin_rate - vip_rate)
+
+        mark_rules: list[tuple[list[int], str]] = []
+        admin_ports: list[int] = []
+        for row in admin_users:
+            admin_ports.extend(user_ports(row))
+        if admin_ports:
+            mark_rules.append((admin_ports, "0x2000"))
+        for idx, row in enumerate(vip_users):
+            mark_rules.append((user_ports(row), f"0x{0x2100 + idx:x}"))
+        for idx, row in enumerate(std_users):
+            mark_rules.append((user_ports(row), f"0x{0x2200 + idx:x}"))
+
+        for tool in ("iptables", "ip6tables"):
+            if not command_exists(tool):
+                continue
+            if run([tool, "-t", "mangle", "-N", TC_MANGLE_CHAIN], check=False).returncode != 0:
+                run([tool, "-t", "mangle", "-F", TC_MANGLE_CHAIN], check=False)
+            if run([tool, "-t", "mangle", "-C", "OUTPUT", "-j", TC_MANGLE_CHAIN], check=False).returncode != 0:
+                run([tool, "-t", "mangle", "-I", "OUTPUT", "1", "-j", TC_MANGLE_CHAIN], check=False)
+            for ports, mark_hex in mark_rules:
+                for port in ports:
+                    run(
+                        [
+                            tool, "-t", "mangle", "-A", TC_MANGLE_CHAIN,
+                            "-p", "udp", "--sport", str(port),
+                            "-j", "MARK", "--set-mark", mark_hex,
+                        ],
+                        check=False,
+                    )
+
+        run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
+        if run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "htb", "default", "99"], check=False).returncode != 0:
+            remove_tuic_tc_limits()
+            return
+        run(
+            ["tc", "class", "add", "dev", iface, "parent", "1:", "classid", "1:1", "htb", "rate", f"{total}mbit", "ceil", f"{total}mbit"],
+            check=False,
+        )
+        run(
+            ["tc", "class", "add", "dev", iface, "parent", "1:1", "classid", "1:99", "htb", "prio", "0", "rate", f"{sys_rate}mbit", "ceil", f"{total}mbit"],
+            check=False,
+        )
+        # Tier 0: Admin (prio 0)
+        run(
+            ["tc", "class", "add", "dev", iface, "parent", "1:1", "classid", "1:10", "htb", "prio", "0", "rate", f"{admin_rate}mbit", "ceil", f"{total}mbit"],
+            check=False,
+        )
+        run(["tc", "qdisc", "add", "dev", iface, "parent", "1:10", "handle", "10:", "fq_codel"], check=False)
+        run(
+            ["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "all", "prio", "1", "handle", "0x2000", "fw", "flowid", "1:10"],
+            check=False,
+        )
+        # Tier 1: VIP pool (prio 1)
+        run(
+            ["tc", "class", "add", "dev", iface, "parent", "1:1", "classid", "1:20", "htb", "prio", "1", "rate", f"{vip_rate}mbit", "ceil", f"{total}mbit"],
+            check=False,
+        )
+        if vip_users:
+            per_vip_rate = max(1, vip_rate // len(vip_users))
+            for idx, row in enumerate(vip_users):
+                minor = 0x100 + idx
+                class_id = f"1:{minor:x}"
+                mark_hex = f"0x{0x2100 + idx:x}"
+                down_mbps = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+                ceil_mbps = min(down_mbps, total) if down_mbps > 0 else total
+                user_rate = min(per_vip_rate, ceil_mbps)
+                run(
+                    ["tc", "class", "add", "dev", iface, "parent", "1:20", "classid", class_id, "htb", "prio", "1", "rate", f"{user_rate}mbit", "ceil", f"{ceil_mbps}mbit"],
+                    check=False,
+                )
+                run(["tc", "qdisc", "add", "dev", iface, "parent", class_id, "handle", f"{minor:x}:", "fq_codel"], check=False)
+                run(
+                    ["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "all", "prio", "1", "handle", mark_hex, "fw", "flowid", class_id],
+                    check=False,
+                )
+        # Tier 2: Standard pool (prio 2)
+        run(
+            ["tc", "class", "add", "dev", iface, "parent", "1:1", "classid", "1:30", "htb", "prio", "2", "rate", f"{std_rate}mbit", "ceil", f"{total}mbit"],
+            check=False,
+        )
+        if std_users:
+            per_std_rate = max(1, std_rate // len(std_users))
+            for idx, row in enumerate(std_users):
+                minor = 0x200 + idx
+                class_id = f"1:{minor:x}"
+                mark_hex = f"0x{0x2200 + idx:x}"
+                down_mbps = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+                ceil_mbps = min(down_mbps, total) if down_mbps > 0 else total
+                user_rate = min(per_std_rate, ceil_mbps)
+                run(
+                    ["tc", "class", "add", "dev", iface, "parent", "1:30", "classid", class_id, "htb", "prio", "2", "rate", f"{user_rate}mbit", "ceil", f"{ceil_mbps}mbit"],
+                    check=False,
+                )
+                run(["tc", "qdisc", "add", "dev", iface, "parent", class_id, "handle", f"{minor:x}:", "fq_codel"], check=False)
+                run(
+                    ["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "all", "prio", "1", "handle", mark_hex, "fw", "flowid", class_id],
+                    check=False,
+                )
+        return
+
+    # QoS disabled: degrade to per-user TUIC HTB caps only for non-admin users with down_mbps > 0.
     limited = [
         row
-        for row in active_users(conn)
-        if row["tuic_port"] and ("down_mbps" in row.keys() and int(row["down_mbps"]) > 0)
+        for row in users
+        if not row["is_admin"]
+        and row["tuic_port"]
+        and ("down_mbps" in row.keys() and int(row["down_mbps"]) > 0)
     ]
     if not limited:
         remove_tuic_tc_limits()
@@ -1997,7 +2273,6 @@ def sync_tuic_tc_limits(conn: sqlite3.Connection) -> None:
     run(["tc", "class", "add", "dev", iface, "parent", "1:", "classid", "1:1", "htb", "rate", "10gbit", "ceil", "10gbit"], check=False)
     for idx, row in enumerate(limited):
         down_mbps = int(row["down_mbps"])
-        # Linux tc classid minor numbers are 16-bit hex (0x0001..0xffff).
         class_id = f"1:{0x10 + idx:x}"
         mark_hex = f"0x{TC_MARK_BASE + idx:x}"
         rate = f"{down_mbps}mbit"
@@ -2016,6 +2291,9 @@ def sync_tuic_tc_limits(conn: sqlite3.Connection) -> None:
             ],
             check=False,
         )
+
+
+sync_tuic_tc_limits = sync_qos_and_tc_limits
 
 
 def read_counters() -> tuple[dict[int, dict[str, int]], set[tuple[int, str]]]:
@@ -2239,7 +2517,7 @@ def collect_usage(
                 for port in user_ports(row):
                     firewall_open(port)
             sync_counter_rules(conn)
-            sync_tuic_tc_limits(conn)
+            sync_qos_and_tc_limits(conn)
         policy_changed, policy_removed_ports = enforce_user_policies(conn)
         if policy_changed:
             state_changed = True
@@ -2322,7 +2600,7 @@ def apply_runtime(conn: sqlite3.Connection, removed_ports: list[int] | None = No
         for port in user_ports(row):
             firewall_open(port)
     sync_counter_rules(conn)
-    sync_tuic_tc_limits(conn)
+    sync_qos_and_tc_limits(conn)
 
 
 def get_user(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
@@ -2429,7 +2707,7 @@ def cmd_init(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
         for port in user_ports(row):
             firewall_open(port)
     sync_counter_rules(conn)
-    sync_tuic_tc_limits(conn)
+    sync_qos_and_tc_limits(conn)
     validate_and_reload()
     print(f"多用户数据库已就绪：{DB_PATH}")
 
@@ -2440,14 +2718,23 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     collect_usage(conn)
     is_admin = 1 if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0 else 0
     note = parse_note(getattr(args, "note", ""))
+    if is_admin and not note:
+        note = "管理员"
     expires_at = "" if is_admin else parse_expires_at(getattr(args, "expires_at", ""))
     sub_mode = parse_sub_mode(getattr(args, "sub_mode", "campus"))
-    assigned_ips = parse_assigned_ips(
-        getattr(args, "assigned_ips", []),
-        validate_available=bool(getattr(args, "validate_assigned_ips", False)),
-    )
-    down_mbps = parse_speed_mbps(getattr(args, "down_mbps", 0), "下载上限")
-    up_mbps = parse_speed_mbps(getattr(args, "up_mbps", 0), "上传上限")
+    if is_admin:
+        priority = "admin"
+        assigned_ips: list[str] = []
+        down_mbps = 0
+        up_mbps = 0
+    else:
+        priority = parse_priority(getattr(args, "priority", "standard"), is_admin=False)
+        assigned_ips = parse_assigned_ips(
+            getattr(args, "assigned_ips", []),
+            validate_available=bool(getattr(args, "validate_assigned_ips", False)),
+        )
+        down_mbps = parse_speed_mbps(getattr(args, "down_mbps", 0), "下载上限")
+        up_mbps = parse_speed_mbps(getattr(args, "up_mbps", 0), "上传上限")
     enabled = 0 if (not is_admin and expires_at and today_cn_str() > expires_at) else 1
     disabled_reason = "expired" if enabled == 0 else ""
     stamp = now_iso()
@@ -2455,15 +2742,15 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         conn.execute(
             """INSERT INTO users
                (username,is_admin,token,password,port,quota_bytes,enabled,disabled_reason,
-                note,expires_at,sub_mode,assigned_ips,down_mbps,up_mbps,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                note,expires_at,sub_mode,assigned_ips,down_mbps,up_mbps,priority,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 args.username,
                 is_admin,
                 secrets.token_hex(32),
                 secrets.token_hex(32),
                 allocate_port(conn),
-                parse_quota_gb(args.quota_gb),
+                0 if is_admin else parse_quota_gb(args.quota_gb),
                 enabled,
                 disabled_reason,
                 note,
@@ -2472,6 +2759,7 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
                 json.dumps(assigned_ips, separators=(",", ":")),
                 down_mbps,
                 up_mbps,
+                priority,
                 stamp,
                 stamp,
             ),
@@ -2597,7 +2885,7 @@ def cmd_delete(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         successor = conn.execute("SELECT id FROM users WHERE id<>? ORDER BY id LIMIT 1", (row["id"],)).fetchone()
         if successor is not None:
             conn.execute(
-                "UPDATE users SET is_admin=1,expires_at='',updated_at=? WHERE id=?",
+                "UPDATE users SET is_admin=1,priority='admin',expires_at='',down_mbps=0,up_mbps=0,assigned_ips='[]',updated_at=? WHERE id=?",
                 (now_iso(), successor["id"]),
             )
     conn.execute("DELETE FROM users WHERE id=?", (row["id"],))
@@ -2870,12 +3158,13 @@ def web_user_payload(
         "note": row["note"],
         "expires_at": "" if row["is_admin"] else row["expires_at"],
         "sub_mode": row["sub_mode"],
+        "priority": "admin" if row["is_admin"] else (row["priority"] if "priority" in row.keys() else "standard"),
         "direct_rule_groups": parse_user_direct_rule_groups(direct_groups_raw),
-        "assigned_ips": parse_user_assigned_ips(
+        "assigned_ips": [] if row["is_admin"] else parse_user_assigned_ips(
             row["assigned_ips"] if "assigned_ips" in row.keys() else "[]"
         ),
-        "down_mbps": int(row["down_mbps"]) if "down_mbps" in row.keys() else 0,
-        "up_mbps": int(row["up_mbps"]) if "up_mbps" in row.keys() else 0,
+        "down_mbps": 0 if row["is_admin"] else (int(row["down_mbps"]) if "down_mbps" in row.keys() else 0),
+        "up_mbps": 0 if row["is_admin"] else (int(row["up_mbps"]) if "up_mbps" in row.keys() else 0),
         "access_stack": access_stack,
         "last_access_stack": last_access_stack,
         "hysteria2_port": row["port"],
@@ -2917,6 +3206,10 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         "server_monthly_remaining_bytes": max(monthly_quota - total_used, 0),
         "available_ips": available_server_ips(),
         "tc_supported": tc_supported(),
+        "qos_enabled": qos_enabled(conn),
+        "qos_total_mbps": qos_total_mbps(conn),
+        "qos_profile": qos_profile(conn),
+        "qos_weights": qos_weights_for(qos_profile(conn)),
         "totals": {
             "user_count": len(rows),
             "upload_bytes": total_up,
@@ -3261,6 +3554,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             note = parse_note(data.get("note", "")) if "note" in data else ""
             expires_at = parse_expires_at(data.get("expires_at", "")) if "expires_at" in data else ""
             sub_mode = parse_sub_mode(data.get("sub_mode", "campus")) if "sub_mode" in data else "campus"
+            priority = parse_priority(data.get("priority", "standard"), is_admin=False) if "priority" in data else "standard"
             assigned_ips = (
                 parse_assigned_ips(data.get("assigned_ips", []), validate_available=True)
                 if "assigned_ips" in data
@@ -3280,6 +3574,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         note=note,
                         expires_at=expires_at,
                         sub_mode=sub_mode,
+                        priority=priority,
                         assigned_ips=assigned_ips,
                         down_mbps=down_mbps,
                         up_mbps=up_mbps,
@@ -3293,8 +3588,11 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             has_quota = "quota_tb" in data
             has_reset_day = "billing_reset_day" in data
             has_auto_disable = "auto_disable_over_quota" in data
-            if not (has_quota or has_reset_day or has_auto_disable):
-                raise WebRequestError(400, "请至少提供一个有效的服务器配额或账单设置字段。")
+            has_qos_enabled = "qos_enabled" in data
+            has_qos_total = "qos_total_mbps" in data
+            has_qos_profile = "qos_profile" in data
+            if not (has_quota or has_reset_day or has_auto_disable or has_qos_enabled or has_qos_total or has_qos_profile):
+                raise WebRequestError(400, "请至少提供一个有效的服务器配额、账单或 QoS 设置字段。")
             quota_bytes: int | None = None
             if has_quota:
                 quota_tb = data.get("quota_tb")
@@ -3310,6 +3608,18 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                 if not isinstance(raw_auto, bool):
                     raise WebRequestError(400, "auto_disable_over_quota 必须是布尔值。")
                 auto_disable = raw_auto
+            new_qos_enabled: bool | None = None
+            if has_qos_enabled:
+                raw_qos = data.get("qos_enabled")
+                if not isinstance(raw_qos, bool):
+                    raise WebRequestError(400, "qos_enabled 必须是布尔值。")
+                new_qos_enabled = raw_qos
+            new_qos_total: int | None = None
+            if has_qos_total:
+                new_qos_total = parse_qos_total_mbps(data.get("qos_total_mbps"))
+            new_qos_profile: str | None = None
+            if has_qos_profile:
+                new_qos_profile = parse_qos_profile(data.get("qos_profile"))
             with self._admin_connection() as (conn, _admin):
                 if quota_bytes is not None:
                     set_server_monthly_quota(conn, quota_bytes)
@@ -3317,14 +3627,24 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     set_billing_reset_day(conn, reset_day)
                 if auto_disable is not None:
                     set_auto_disable_over_quota(conn, auto_disable)
+                if new_qos_enabled is not None:
+                    set_qos_enabled(conn, new_qos_enabled)
+                if new_qos_total is not None:
+                    set_qos_total_mbps(conn, new_qos_total)
+                if new_qos_profile is not None:
+                    set_qos_profile(conn, new_qos_profile)
+                ran_runtime = False
                 if auto_disable is True:
                     policy_changed, removed_ports = enforce_user_policies(conn)
                     if policy_changed:
                         apply_runtime(conn, removed_ports=removed_ports or None)
+                        ran_runtime = True
                     elif quota_bytes is not None:
                         render_subscriptions(conn)
                 elif quota_bytes is not None:
                     render_subscriptions(conn)
+                if (new_qos_enabled is not None or new_qos_total is not None or new_qos_profile is not None) and not ran_runtime:
+                    sync_qos_and_tc_limits(conn)
             self._send_json(200, {"ok": True})
             return
 
@@ -3387,26 +3707,69 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     self._quiet_call(cmd_toggle, conn, argparse.Namespace(username=username), enabled)
                 else:
                     updates: dict[str, object] = {}
-                    if "quota_gb" in data:
-                        quota_gb = data.get("quota_gb")
-                        if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
-                            raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
-                        updates["quota_bytes"] = parse_quota_gb(str(quota_gb))
-                    if "note" in data:
-                        updates["note"] = parse_note(data.get("note"))
-                    if "expires_at" in data:
-                        updates["expires_at"] = "" if row["is_admin"] else parse_expires_at(data.get("expires_at"))
-                    if "sub_mode" in data:
-                        updates["sub_mode"] = parse_sub_mode(data.get("sub_mode"))
-                    if "assigned_ips" in data:
-                        parsed_ips = parse_assigned_ips(data.get("assigned_ips"), validate_available=True)
-                        updates["assigned_ips"] = json.dumps(parsed_ips, separators=(",", ":"))
-                    if "down_mbps" in data:
-                        updates["down_mbps"] = parse_speed_mbps(data.get("down_mbps"), "下载上限")
-                    if "up_mbps" in data:
-                        updates["up_mbps"] = parse_speed_mbps(data.get("up_mbps"), "上传上限")
-                    if not updates:
-                        raise WebRequestError(400, "请至少提供一个要修改的用户属性。")
+                    ignored_admin_defaults = False
+                    admin_guard_msg = "管理员享有最高优先级，不受限速、IP 分配、分级或到期限制。"
+                    if row["is_admin"]:
+                        if "note" in data:
+                            updates["note"] = parse_note(data.get("note"))
+                        if "sub_mode" in data:
+                            updates["sub_mode"] = parse_sub_mode(data.get("sub_mode"))
+                        if "quota_gb" in data:
+                            quota_gb = data.get("quota_gb")
+                            if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
+                                raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
+                            if parse_quota_gb(str(quota_gb)) != 0:
+                                raise WebRequestError(400, admin_guard_msg)
+                            ignored_admin_defaults = True
+                        if "down_mbps" in data:
+                            if parse_speed_mbps(data.get("down_mbps"), "下载上限") != 0:
+                                raise WebRequestError(400, admin_guard_msg)
+                            ignored_admin_defaults = True
+                        if "up_mbps" in data:
+                            if parse_speed_mbps(data.get("up_mbps"), "上传上限") != 0:
+                                raise WebRequestError(400, admin_guard_msg)
+                            ignored_admin_defaults = True
+                        if "assigned_ips" in data:
+                            if parse_assigned_ips(data.get("assigned_ips"), validate_available=False):
+                                raise WebRequestError(400, admin_guard_msg)
+                            ignored_admin_defaults = True
+                        if "expires_at" in data:
+                            if parse_expires_at(data.get("expires_at")) != "":
+                                raise WebRequestError(400, admin_guard_msg)
+                            ignored_admin_defaults = True
+                        if "priority" in data:
+                            raw_prio = data.get("priority")
+                            if raw_prio not in (None, "", "admin"):
+                                raise WebRequestError(400, admin_guard_msg)
+                            ignored_admin_defaults = True
+                        if not updates:
+                            if ignored_admin_defaults:
+                                self._send_json(200, {"ok": True})
+                                return
+                            raise WebRequestError(400, "请至少提供一个要修改的用户属性。")
+                    else:
+                        if "quota_gb" in data:
+                            quota_gb = data.get("quota_gb")
+                            if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
+                                raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
+                            updates["quota_bytes"] = parse_quota_gb(str(quota_gb))
+                        if "note" in data:
+                            updates["note"] = parse_note(data.get("note"))
+                        if "expires_at" in data:
+                            updates["expires_at"] = parse_expires_at(data.get("expires_at"))
+                        if "sub_mode" in data:
+                            updates["sub_mode"] = parse_sub_mode(data.get("sub_mode"))
+                        if "priority" in data:
+                            updates["priority"] = parse_priority(data.get("priority"), is_admin=False)
+                        if "assigned_ips" in data:
+                            parsed_ips = parse_assigned_ips(data.get("assigned_ips"), validate_available=True)
+                            updates["assigned_ips"] = json.dumps(parsed_ips, separators=(",", ":"))
+                        if "down_mbps" in data:
+                            updates["down_mbps"] = parse_speed_mbps(data.get("down_mbps"), "下载上限")
+                        if "up_mbps" in data:
+                            updates["up_mbps"] = parse_speed_mbps(data.get("up_mbps"), "上传上限")
+                        if not updates:
+                            raise WebRequestError(400, "请至少提供一个要修改的用户属性。")
                     collect_usage(conn, render=False, enforce_policy=False)
                     updates["updated_at"] = now_iso()
                     assignments = ", ".join(f"{col}=?" for col in updates)
@@ -3420,7 +3783,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     policy_changed, removed_ports = (
                         (False, []) if recovered else enforce_user_policies(conn)
                     )
-                    needs_runtime = any(k in updates for k in ("assigned_ips", "down_mbps", "up_mbps"))
+                    needs_runtime = any(k in updates for k in ("assigned_ips", "down_mbps", "up_mbps", "priority"))
                     if recovered or policy_changed or needs_runtime:
                         apply_runtime(conn, removed_ports=removed_ports or None)
                     elif any(k in updates for k in ("quota_bytes", "expires_at", "sub_mode")):

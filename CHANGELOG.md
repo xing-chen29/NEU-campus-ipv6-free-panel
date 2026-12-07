@@ -2,6 +2,13 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [2026-12-07] — 3-Tier QoS Traffic Shaping, Admin Dedicated Zone & Pre-Launch Hardening
+
+- **3-Tier QoS (HTB + `prio 0/1/2` + `fq_codel`)**: Added `users.priority` (`admin` / `vip` / `standard`) and `meta` keys `qos_enabled` (default `1`) and `qos_total_mbps` (default `500`, `10..10000`). Shapes both Hysteria2 and TUIC egress ports (`1:10` admin 45% `prio 0`, `1:20` vip 35% `prio 1`, `1:30` standard 20% `prio 2`, `1:99` system reserve `prio 0`) with `fq_codel` leaf queues and full bandwidth borrowing during idle periods; gracefully degrades to TUIC-only caps when QoS is disabled or cleans up when no caps apply.
+- **Admin Unlimited Guardrail & Dedicated Zone**: Separated admin into a top dedicated `#admin-zone` card with simplified settings drawer (`note` & `sub_mode` only); backend rejects any speed limit, IP assignment, quota, expiry, or priority downgrade on admin (`HTTP 400`).
+- **Normal User Priority & QoS Settings UI**: Added `#prio-filter` (`全部` / `⚡ 高级` / `普通`), priority badges & selectors, and the「QoS 流量分级保障」card in「账单与设置」with live `tc` readiness badge, `200M`/`300M`/`500M`/`1000M` presets, and 3-segment visual weight bar.
+- **Pre-Launch Full-Stack Hardening**: Fixed `sing-box.sh` P0/P1/P2 audit items (`v2.0.0-panel`, `sb` menu entry guard, isolated Nginx PID, 180s `/admin` timeout, `location / { return 404; }`, `change_config` scope guard, `direct-whitelist` & issue URLs), `tc` hex classid/fwmark & reboot recovery, SSRF IPv4-mapped IPv6 guard, and `admin-page.html` drawer/dialog scroll & `state.busy` guards. Expanded `test_sb_user.py` to 29 unit tests.
+
 ## [2026-12-07] — Per-User IP Assignment & Dual-Protocol Speed Limits
 
 - **Per-User IP Assignment (`assigned_ips`)**: Auto-discovers available public IPv4/IPv6 addresses from proxy templates and live NICs (`available_ips`); when selected per user, filters that user's subscription `proxies` to the assigned IPs and generates dedicated sing-box `direct` outbounds (`inet4_bind_address` / `inet6_bind_address`) + `route.rules` in `35_sbuser_outbound_routes.json`.

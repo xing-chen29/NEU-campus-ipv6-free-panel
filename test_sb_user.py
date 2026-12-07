@@ -1101,11 +1101,20 @@ rules:
             self.assertEqual(rm["sub_mode"], "normal")
             self.assertEqual(rm["disabled_reason"], "")
 
-            # PATCH api/users/<u>/profile updates fields and forces admin expires_at=""
+            # PATCH api/users/admin/profile rejects non-empty expires_at (admin guardrail) and allows note
+            with self.assertRaises(urllib.error.HTTPError) as adm_exp_err:
+                request(
+                    f"{admin_base}/api/users/admin/profile",
+                    "PATCH",
+                    {"note": "主账号", "expires_at": "2099-01-01"},
+                    write_headers,
+                )
+            self.assertEqual(adm_exp_err.exception.code, 400)
+            adm_exp_err.exception.close()
             with request(
                 f"{admin_base}/api/users/admin/profile",
                 "PATCH",
-                {"note": "主账号", "expires_at": "2099-01-01"},
+                {"note": "主账号", "expires_at": ""},
                 write_headers,
             ) as resp:
                 self.assertEqual(resp.status, 200)
@@ -1839,6 +1848,7 @@ rules:
         with contextlib.closing(sb_user.connect()) as conn:
             sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
             sb_user.cmd_add(conn, argparse.Namespace(username="highid", quota_gb="10", down_mbps=80))
+            sb_user.set_qos_enabled(conn, False)
             # Force a high autoincrement id (>9999) to verify tc hex classid never overflows 16-bit
             conn.execute("UPDATE users SET id=12345 WHERE username='highid'")
             conn.commit()
@@ -1977,6 +1987,220 @@ rules:
                 self.assertEqual(redir.code, 302)
                 self.assertIn("; Secure;", redir.headers["Set-Cookie"])
                 redir.close()
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_three_tier_qos_and_admin_unlimited_guardrail(self):
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_init(conn, argparse.Namespace())
+            # Admin created with attempted limits must still be forced unlimited + admin priority
+            sb_user.cmd_add(
+                conn,
+                argparse.Namespace(
+                    username="admin",
+                    quota_gb="10",
+                    down_mbps=50,
+                    up_mbps=20,
+                    assigned_ips=["2001:db8::1"],
+                    priority="standard",
+                ),
+            )
+            admin_row = sb_user.get_user(conn, "admin")
+            self.assertEqual(admin_row["priority"], "admin")
+            self.assertEqual(admin_row["quota_bytes"], 0)
+            self.assertEqual(admin_row["down_mbps"], 0)
+            self.assertEqual(admin_row["up_mbps"], 0)
+            self.assertEqual(admin_row["assigned_ips"], "[]")
+            self.assertTrue(sb_user.qos_enabled(conn))
+            self.assertEqual(sb_user.qos_total_mbps(conn), 500)
+
+            sb_user.cmd_add(
+                conn,
+                argparse.Namespace(username="vipuser", quota_gb="50", priority="vip", down_mbps=200),
+            )
+            sb_user.cmd_add(
+                conn,
+                argparse.Namespace(username="stduser", quota_gb="50", priority="standard", down_mbps=60),
+            )
+            vip_row = sb_user.get_user(conn, "vipuser")
+            std_row = sb_user.get_user(conn, "stduser")
+
+            # Verify 3-tier HTB + prio 0/1/2 + fq_codel + Hy2&TUIC dual-port fwmark synthesis
+            recorded: list[list[str]] = []
+            orig_dry = sb_user.DRY_RUN
+            orig_exists = sb_user.command_exists
+            orig_run = sb_user.run
+            try:
+                sb_user.DRY_RUN = False
+                sb_user.command_exists = lambda name: name in {"tc", "ip", "iptables", "ip6tables"}
+
+                def fake_run(cmd, *, check=True, capture=False):
+                    recorded.append(list(cmd))
+                    stdout = "default via 198.51.100.1 dev eth0\n" if cmd[:3] == ["ip", "route", "show"] else ""
+                    if cmd[:3] == ["tc", "qdisc", "show"]:
+                        stdout = "qdisc htb 1: root refcnt 2 default 99\n"
+                    return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+                sb_user.run = fake_run
+                sb_user.sync_qos_and_tc_limits(conn)
+
+                self.assertTrue(any(c[:3] == ["tc", "qdisc", "add"] and "default" in c and "99" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:1" in c and "500mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:99" in c and "prio" in c and "0" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:10" in c and "prio" in c and "225mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:20" in c and "prio" in c and "175mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:30" in c and "prio" in c and "100mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:100" in c and "200mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:200" in c and "60mbit" in c for c in recorded))
+                self.assertGreaterEqual(sum(1 for c in recorded if c[:3] == ["tc", "qdisc", "add"] and "fq_codel" in c), 3)
+                # Both Hy2 and TUIC ports must be marked for admin, vip, and standard
+                for row_u, mark_hex in ((admin_row, "0x2000"), (vip_row, "0x2100"), (std_row, "0x2200")):
+                    self.assertTrue(
+                        any(c[0] == "iptables" and str(row_u["port"]) in c and mark_hex in c for c in recorded)
+                    )
+                    self.assertTrue(
+                        any(c[0] == "ip6tables" and str(row_u["tuic_port"]) in c and mark_hex in c for c in recorded)
+                    )
+
+                # When QoS is disabled and no user has down_mbps > 0, tc & mangle must be cleaned up
+                conn.execute("UPDATE users SET down_mbps=0")
+                conn.commit()
+                sb_user.set_qos_enabled(conn, False)
+                recorded.clear()
+                deleted_hooks: set[str] = set()
+
+                def cleanup_run(cmd, *, check=True, capture=False):
+                    recorded.append(list(cmd))
+                    if cmd[:3] == ["ip", "route", "show"]:
+                        return subprocess.CompletedProcess(cmd, 0, "default via 198.51.100.1 dev eth0\n", "")
+                    if cmd[:3] == ["tc", "qdisc", "show"]:
+                        return subprocess.CompletedProcess(cmd, 0, "qdisc htb 1: root default 99\n", "")
+                    if "-C" in cmd and sb_user.TC_MANGLE_CHAIN in cmd:
+                        return subprocess.CompletedProcess(cmd, 1 if cmd[0] in deleted_hooks else 0, "", "")
+                    if "-D" in cmd and sb_user.TC_MANGLE_CHAIN in cmd:
+                        deleted_hooks.add(cmd[0])
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+
+                sb_user.run = cleanup_run
+                sb_user.sync_qos_and_tc_limits(conn)
+                self.assertTrue(any(c[:3] == ["tc", "qdisc", "del"] for c in recorded))
+                self.assertTrue(any(c[0] == "iptables" and "-X" in c and sb_user.TC_MANGLE_CHAIN in c for c in recorded))
+            finally:
+                sb_user.DRY_RUN = orig_dry
+                sb_user.command_exists = orig_exists
+                sb_user.run = orig_run
+
+        # Web API tests for priority, QoS settings, and admin guardrail
+        server = sb_user.create_web_server(0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        write_headers = {"Accept": "application/json", "Content-Type": "application/json", "X-SB-Admin": "1"}
+
+        def api_req(path, method="GET", body=None):
+            req = urllib.request.Request(
+                origin + path,
+                data=None if body is None else json.dumps(body).encode("utf-8"),
+                headers=write_headers if method != "GET" else {"Accept": "application/json"},
+                method=method,
+            )
+            return urllib.request.urlopen(req, timeout=5)
+
+        try:
+            # PATCH server-quota with qos_enabled, qos_total_mbps, and qos_profile
+            with api_req("/admin/api/server-quota", "PATCH", {"qos_enabled": True, "qos_total_mbps": 1000}) as resp:
+                self.assertEqual(resp.status, 200)
+            with api_req("/admin/api/users") as resp:
+                data = json.load(resp)
+            self.assertTrue(data["qos_enabled"])
+            self.assertEqual(data["qos_total_mbps"], 1000)
+            self.assertEqual(data["qos_profile"], "balanced")
+            self.assertEqual(data["qos_weights"], {"admin": 45, "vip": 35, "standard": 20})
+
+            # Switch qos_profile to admin_first (60/25/15) @ 500M -> 300mbit / 125mbit / 75mbit
+            with api_req("/admin/api/server-quota", "PATCH", {"qos_total_mbps": 500, "qos_profile": "admin_first"}) as resp:
+                self.assertEqual(resp.status, 200)
+            with api_req("/admin/api/users") as resp:
+                data_af = json.load(resp)
+            self.assertEqual(data_af["qos_profile"], "admin_first")
+            self.assertEqual(data_af["qos_weights"], {"admin": 60, "vip": 25, "standard": 15})
+
+            recorded_af: list[list[str]] = []
+            orig_dry = sb_user.DRY_RUN
+            orig_exists = sb_user.command_exists
+            orig_run = sb_user.run
+            try:
+                sb_user.DRY_RUN = False
+                sb_user.command_exists = lambda name: name in {"tc", "ip", "iptables", "ip6tables"}
+                def fake_af_run(cmd, *, check=True, capture=False):
+                    recorded_af.append(list(cmd))
+                    stdout = "default via 198.51.100.1 dev eth0\n" if cmd[:3] == ["ip", "route", "show"] else ""
+                    return subprocess.CompletedProcess(cmd, 0, stdout, "")
+                sb_user.run = fake_af_run
+                with contextlib.closing(sb_user.connect()) as conn:
+                    sb_user.sync_qos_and_tc_limits(conn)
+            finally:
+                sb_user.DRY_RUN = orig_dry
+                sb_user.command_exists = orig_exists
+                sb_user.run = orig_run
+            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:10" in c and "300mbit" in c for c in recorded_af))
+            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:20" in c and "125mbit" in c for c in recorded_af))
+            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:30" in c and "75mbit" in c for c in recorded_af))
+
+            # Invalid qos_profile rejected with 400
+            for bad_profile in ("turbo", "", 123, None):
+                with self.assertRaises(urllib.error.HTTPError) as p_err:
+                    api_req("/admin/api/server-quota", "PATCH", {"qos_profile": bad_profile})
+                self.assertEqual(p_err.exception.code, 400)
+                p_err.exception.close()
+
+            by_name = {u["username"]: u for u in data["users"]}
+            self.assertEqual(by_name["admin"]["priority"], "admin")
+            self.assertEqual(by_name["vipuser"]["priority"], "vip")
+            self.assertEqual(by_name["stduser"]["priority"], "standard")
+
+            # Invalid qos_total_mbps rejected with 400
+            for bad_total in (5, 10001, "abc", True):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    api_req("/admin/api/server-quota", "PATCH", {"qos_total_mbps": bad_total})
+                self.assertEqual(err.exception.code, 400)
+                err.exception.close()
+
+            # Creating non-admin with priority='admin' rejected with 400
+            with self.assertRaises(urllib.error.HTTPError) as bad_prio:
+                api_req("/admin/api/users", "POST", {"username": "badu", "quota_gb": 10, "priority": "admin"})
+            self.assertEqual(bad_prio.exception.code, 400)
+            bad_prio.exception.close()
+
+            # Admin profile allows note/sub_mode and default 0/[]/""/"admin"
+            with api_req(
+                "/admin/api/users/admin/profile",
+                "PATCH",
+                {"note": "主管理员", "sub_mode": "normal", "down_mbps": 0, "assigned_ips": [], "priority": "admin"},
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+
+            # Admin profile rejects non-zero limits / IP / expiry / non-admin priority with 400
+            for bad_patch in (
+                {"down_mbps": 100},
+                {"up_mbps": 50},
+                {"quota_gb": 10},
+                {"assigned_ips": ["2001:db8::1"]},
+                {"expires_at": "2099-01-01"},
+                {"priority": "vip"},
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as guard_err:
+                    api_req("/admin/api/users/admin/profile", "PATCH", bad_patch)
+                self.assertEqual(guard_err.exception.code, 400)
+                guard_err.exception.close()
+
+            # Updating non-admin priority works
+            with api_req("/admin/api/users/stduser/profile", "PATCH", {"priority": "vip"}) as resp:
+                self.assertEqual(resp.status, 200)
+            with contextlib.closing(sb_user.connect()) as conn:
+                self.assertEqual(sb_user.get_user(conn, "stduser")["priority"], "vip")
         finally:
             server.shutdown()
             server.server_close()

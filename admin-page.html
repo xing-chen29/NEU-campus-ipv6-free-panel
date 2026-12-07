@@ -141,6 +141,83 @@
     .badge.warn { background: var(--warn-soft); color: var(--warn); }
     .badge.danger { background: var(--danger-soft); color: var(--danger); }
     .badge.accent { background: var(--accent-soft); color: var(--accent); }
+    .badge.mode-campus { background: rgba(15, 118, 110, 0.14); color: #0f766e; }
+    .badge.mode-normal { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
+    [data-theme="dark"] .badge.mode-campus { background: rgba(45, 212, 191, 0.16); color: #2dd4bf; }
+    [data-theme="dark"] .badge.mode-normal { background: rgba(96, 165, 250, 0.16); color: #60a5fa; }
+    .badge.prio-admin { background: #111827; color: #f8fafc; border: 1px solid rgba(255,255,255,.16); padding: 3px 8px; }
+    .badge.prio-vip { background: #ede9fe; color: #6d28d9; padding: 3px 8px; }
+    [data-theme="dark"] .badge.prio-vip { background: #2e1b52; color: #c4b5fd; }
+    .qos-prof-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+    .qos-prof-btn {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+      padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line);
+      background: var(--surface-2); color: var(--text); text-align: left;
+      transition: border-color .14s, background .14s, color .14s;
+    }
+    .qos-prof-btn:hover { border-color: var(--accent); }
+    .qos-prof-btn.active {
+      border-color: var(--accent); background: var(--accent-soft); color: var(--accent);
+    }
+    .qos-prof-btn strong { font-size: 12px; font-weight: 650; }
+    .qos-prof-btn span { font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .qos-prof-btn.active span { color: var(--accent); opacity: .88; }
+
+    /* Admin Dedicated Zone */
+    .admin-zone { margin: 22px 0 6px; }
+    .admin-card {
+      background: var(--surface);
+      border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+      border-radius: 16px; padding: 16px 20px; box-shadow: var(--shadow-sm);
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .admin-card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding-bottom: 10px; border-bottom: 1px solid var(--line);
+    }
+    .admin-card-title {
+      display: inline-flex; align-items: center; gap: 8px;
+      font-size: 12px; font-weight: 700; color: var(--accent); letter-spacing: .01em;
+    }
+    .admin-card-main {
+      display: grid; grid-template-columns: minmax(210px, 1.15fr) minmax(280px, 1.5fr) auto;
+      align-items: center; gap: 16px;
+    }
+    .admin-metrics { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+    .admin-stats {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
+      padding: 8px 11px; border-radius: 11px; background: var(--surface-2);
+    }
+    .admin-stats span { display: block; font-size: 11px; color: var(--muted); }
+    .admin-stats strong { display: block; font-size: 12px; font-variant-numeric: tabular-nums; margin-top: 1px; }
+    .admin-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .admin-notice {
+      padding: 10px 12px; border-radius: 11px; font-size: 12px; line-height: 1.5;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+    }
+
+    /* QoS Settings Card */
+    .settings-stack { display: grid; gap: 18px; max-width: 600px; }
+    .qos-bar {
+      display: flex; height: 10px; border-radius: 99px; overflow: hidden;
+      background: var(--surface-2); gap: 2px;
+    }
+    .qos-seg { height: 100%; transition: width .25s ease; }
+    .qos-seg.admin { background: var(--ink); }
+    .qos-seg.vip { background: #7c3aed; }
+    .qos-seg.std { background: var(--accent); opacity: .7; }
+    [data-theme="dark"] .qos-seg.vip { background: #a78bfa; }
+    .qos-legend {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums;
+    }
+    .qos-dot {
+      display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; vertical-align: middle;
+    }
+    .qos-dot.admin { background: var(--ink); }
+    .qos-dot.vip { background: #7c3aed; }
+    .qos-dot.std { background: var(--accent); opacity: .75; }
+    [data-theme="dark"] .qos-dot.vip { background: #a78bfa; }
     .net-badge {
       display: inline-flex; align-items: center;
       padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 650;
@@ -666,6 +743,10 @@
       .pill-nav { order: 3; }
       .top-right { position: absolute; top: 20px; right: 24px; }
       .overview-grid, .user-cards, .placeholder-grid, .rules-split, .site-list { grid-template-columns: 1fr; }
+      .admin-card-main { grid-template-columns: 1fr; }
+      .admin-actions { justify-content: flex-start; }
+      .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .qos-prof-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rules-nav { border-right: 0; border-bottom: 1px solid var(--line); }
       .add-bar { grid-template-columns: 1fr; }
       .u-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -776,12 +857,20 @@
         </article>
       </div>
 
+      <!-- Admin Dedicated Zone -->
+      <section class="admin-zone" id="admin-zone" aria-label="管理员专属"></section>
+
       <div class="sec-head">
         <div>
-          <h2 id="users-title">用户与额度（—）</h2>
-          <div class="v-sub">Hysteria2 与 TUIC 流量合并统计；额度 0 GB 表示不限量（共享服务器月流量）</div>
+          <h2 id="users-title">用户面板</h2>
+          <div class="v-sub">按高级在前、普通在后排序；额度 0 GB 表示不限量（共享服务器月流量）</div>
         </div>
         <div class="sec-actions">
+          <div class="seg" id="prio-filter" role="group" aria-label="按优先级筛选用户">
+            <button type="button" class="active" data-prio="all">全部</button>
+            <button type="button" data-prio="vip">⚡ 高级</button>
+            <button type="button" data-prio="standard">普通</button>
+          </div>
           <div class="seg" role="group" aria-label="用户列表视图切换">
             <button type="button" class="active" id="mode-card">卡片视图</button>
             <button type="button" id="mode-table">表格视图</button>
@@ -843,37 +932,96 @@
 
     <!-- TAB 3: BILLING & SETTINGS -->
     <section class="view" id="tab-settings">
-      <form class="card-panel" id="settings-form" style="max-width:560px;display:grid;gap:16px">
-        <div>
-          <h2 style="margin:0;font-size:17px">账单周期与超额策略</h2>
-          <div class="v-sub" style="margin-top:4px">统一按北京时间（UTC+8）执行；修改账单日不会清零当前周期已用流量</div>
-        </div>
-
-        <div class="field">
-          <label for="set-quota-tb">服务器月流量上限（TB）</label>
-          <input class="input" id="set-quota-tb" type="number" min="0.01" step="0.01" value="4" inputmode="decimal" required>
-          <div class="help">所有不限额用户与管理员共享此月流量池，修改后立即更新控制台与订阅进度条。</div>
-        </div>
-
-        <div class="field">
-          <label for="set-reset-day">每月账单重置日（1–31，北京时间 UTC+8）</label>
-          <input class="input" id="set-reset-day" type="number" min="1" max="31" step="1" value="1" inputmode="numeric" required>
-          <div class="help">遇 2 月或小月自动按当月最后一天处理；修改账单日不会清零当前周期已用流量，新重置日从下个周期生效。</div>
-        </div>
-
-        <div class="switch-row">
+      <div class="settings-stack">
+        <form class="card-panel" id="settings-form" style="display:grid;gap:16px">
           <div>
-            <div style="font-size:13px;font-weight:600">超额自动停用普通用户</div>
-            <div class="v-sub">每 30 秒检查一次；开启后普通用户超额自动停用，下个账单日自动恢复（管理员不受影响）</div>
+            <h2 style="margin:0;font-size:17px">账单周期与超额策略</h2>
+            <div class="v-sub" style="margin-top:4px">统一按北京时间（UTC+8）执行；修改账单日不会清零当前周期已用流量</div>
           </div>
-          <button class="switch" type="button" id="set-auto-disable" role="switch" aria-checked="false" aria-label="超额自动停用普通用户"></button>
-        </div>
 
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
-          <span class="v-sub" id="settings-cycle-note">当前账单周期：—</span>
-          <button class="btn primary" type="submit" id="settings-submit">保存设置</button>
-        </div>
-      </form>
+          <div class="field">
+            <label for="set-quota-tb">服务器月流量上限（TB）</label>
+            <input class="input" id="set-quota-tb" type="number" min="0.01" step="0.01" value="4" inputmode="decimal" required>
+            <div class="help">所有不限额用户与管理员共享此月流量池，修改后立即更新控制台与订阅进度条。</div>
+          </div>
+
+          <div class="field">
+            <label for="set-reset-day">每月账单重置日（1–31，北京时间 UTC+8）</label>
+            <input class="input" id="set-reset-day" type="number" min="1" max="31" step="1" value="1" inputmode="numeric" required>
+            <div class="help">遇 2 月或小月自动按当月最后一天处理；修改账单日不会清零当前周期已用流量，新重置日从下个周期生效。</div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div style="font-size:13px;font-weight:600">超额自动停用普通用户</div>
+              <div class="v-sub">每 30 秒检查一次；开启后普通用户超额自动停用，下个账单日自动恢复（管理员不受影响）</div>
+            </div>
+            <button class="switch" type="button" id="set-auto-disable" role="switch" aria-checked="false" aria-label="超额自动停用普通用户"></button>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+            <span class="v-sub" id="settings-cycle-note">当前账单周期：—</span>
+            <button class="btn primary" type="submit" id="settings-submit">保存设置</button>
+          </div>
+        </form>
+
+        <form class="card-panel" id="qos-form" style="display:grid;gap:16px">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <h2 style="margin:0;font-size:17px">QoS 流量分级保障</h2>
+              <div class="v-sub" style="margin-top:4px">基于 Linux HTB + prio + fq_codel，对 Hysteria2 与 TUIC 双协议统一调度</div>
+            </div>
+            <span class="badge" id="qos-tc-badge">检测中</span>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div style="font-size:13px;font-weight:600">启用三级 QoS 流量分级</div>
+              <div class="v-sub">开启后拥堵时严格按 管理员 &gt; 高级 &gt; 普通 优先发包；关闭则仅保留单用户限速</div>
+            </div>
+            <button class="switch on" type="button" id="set-qos-enabled" role="switch" aria-checked="true" aria-label="启用三级 QoS 流量分级"></button>
+          </div>
+
+          <div class="field">
+            <label for="set-qos-mbps">服务器出站总带宽基准（Mbps，10–10000）</label>
+            <input class="input" id="set-qos-mbps" type="number" min="10" max="10000" step="1" value="500" inputmode="numeric" required>
+            <div class="preset-row" id="qos-presets">
+              <button class="preset-chip" type="button" data-qos-mbps="200">200M</button>
+              <button class="preset-chip" type="button" data-qos-mbps="300">300M</button>
+              <button class="preset-chip" type="button" data-qos-mbps="500">500M</button>
+              <button class="preset-chip" type="button" data-qos-mbps="1000">1000M</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>流量分配权重挡位（高峰并发保底比例）</label>
+            <div class="qos-prof-grid" id="qos-profiles" role="group" aria-label="选择流量分配挡位">
+              <button class="qos-prof-btn active" type="button" data-qos-profile="balanced"><strong>均衡</strong><span>45 / 35 / 20%</span></button>
+              <button class="qos-prof-btn" type="button" data-qos-profile="admin_first"><strong>管理员优先</strong><span>60 / 25 / 15%</span></button>
+              <button class="qos-prof-btn" type="button" data-qos-profile="dual_high"><strong>高优双保</strong><span>40 / 45 / 15%</span></button>
+              <button class="qos-prof-btn" type="button" data-qos-profile="fair"><strong>多人平分</strong><span>34 / 33 / 33%</span></button>
+            </div>
+          </div>
+
+          <div style="display:grid;gap:8px">
+            <div class="qos-bar" aria-label="三级 QoS 保底带宽权重">
+              <div class="qos-seg admin" id="qos-seg-admin" style="width:45%"></div>
+              <div class="qos-seg vip" id="qos-seg-vip" style="width:35%"></div>
+              <div class="qos-seg std" id="qos-seg-std" style="width:20%"></div>
+            </div>
+            <div class="qos-legend">
+              <span><i class="qos-dot admin"></i><span id="qos-lbl-admin">管理员 45% (prio 0)</span></span>
+              <span><i class="qos-dot vip"></i><span id="qos-lbl-vip">高级 35% (prio 1)</span></span>
+              <span><i class="qos-dot std"></i><span id="qos-lbl-std">普通 20% (prio 2)</span></span>
+            </div>
+            <div class="help">未单独限速的所有用户（管理员 / 高级 / 普通）在空闲时段均可无限制跑满总带宽；晚高峰并发时按 管理员 &gt; 高级 &gt; 普通 严格优先发包；单独设置了个人网速上限的用户全天候不超过该上限。</div>
+          </div>
+
+          <div style="display:flex;align-items:center;justify-content:flex-end">
+            <button class="btn primary" type="submit" id="qos-submit">保存 QoS 设置</button>
+          </div>
+        </form>
+      </div>
     </section>
   </div>
 
@@ -889,12 +1037,16 @@
     </div>
 
     <form class="drawer-form" id="drawer-form">
+      <div class="admin-notice" id="d-admin-notice" style="display:none">
+        👑 管理员享有最高网络优先级（prio 0），不受网速上限、IP 分配、配额与到期限制。
+      </div>
+
       <div class="field">
         <label for="d-note">备注（最多 64 字）</label>
         <input class="input" id="d-note" maxlength="64" placeholder="例如：舍友小李">
       </div>
 
-      <div class="field">
+      <div class="field" id="d-quota-field">
         <label for="d-quota">流量限额（GB，0 表示不限量）</label>
         <input class="input" id="d-quota" type="number" min="0" step="0.1" inputmode="decimal" required>
         <div class="help">修改额度不会清除已用流量；调高额度后因超额停用的用户将自动恢复。</div>
@@ -908,6 +1060,14 @@
         </select>
       </div>
 
+      <div class="field" id="d-priority-field">
+        <label for="d-priority">流量优先级</label>
+        <select class="input" id="d-priority">
+          <option value="standard">普通用户（闲时无限制，高峰按权重让路）</option>
+          <option value="vip">⚡ 高级用户（闲时无限制，高峰优先保障）</option>
+        </select>
+      </div>
+
       <div class="field" id="d-exp-field">
         <label for="d-exp">到期日期（北京时间 UTC+8，含当天）</label>
         <div class="input-row">
@@ -917,7 +1077,7 @@
         <div class="help">留空表示永不过期；延长到期日后因到期停用的用户将自动恢复。</div>
       </div>
 
-      <div class="field">
+      <div class="field" id="d-speed-field">
         <label>网速上限（Mbps，0 表示不限速）</label>
         <div class="speed-grid">
           <div class="speed-sub">
@@ -939,7 +1099,7 @@
         <div class="help" id="d-speed-help">Hysteria2 服务端原生硬限速；TUIC 下载方向通过 Linux tc 限速。</div>
       </div>
 
-      <div class="field">
+      <div class="field" id="d-ip-field">
         <label>分配 IP（多选，全不选 = 使用全部 IP）</label>
         <div class="ip-pick-list" id="d-ip-list"></div>
         <div class="help">勾选后仅向该用户下发所选 IP 节点，并自动将首个 IPv4 / IPv6 绑定为独立出站地址。</div>
@@ -982,6 +1142,13 @@
         <select class="input" id="c-mode">
           <option value="campus">校园免流（优先 IPv6 + QQ/微信分流）</option>
           <option value="normal">常规分流（全节点 + 国内直连/国外代理）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="c-priority">流量优先级</label>
+        <select class="input" id="c-priority">
+          <option value="standard">普通用户（闲时无限制，高峰按权重让路）</option>
+          <option value="vip">⚡ 高级用户（闲时无限制，高峰优先保障）</option>
         </select>
       </div>
       <div class="field">
@@ -1101,6 +1268,7 @@
       const $ = sel => document.querySelector(sel);
       const $$ = sel => document.querySelectorAll(sel);
 
+      const adminZone = $('#admin-zone');
       const cardsBox = $('#cards-box');
       const tableBox = $('#table-box');
       const tableBody = $('#table-body');
@@ -1114,6 +1282,13 @@
       const rulesNav = $('#rules-nav');
       const rulesDetail = $('#rules-detail');
 
+      const QOS_PROFILES = {
+        balanced: { label: '均衡', admin: 45, vip: 35, standard: 20 },
+        admin_first: { label: '管理员优先', admin: 60, vip: 25, standard: 15 },
+        dual_high: { label: '高优双保', admin: 40, vip: 45, standard: 15 },
+        fair: { label: '多人平分', admin: 34, vip: 33, standard: 33 }
+      };
+
       const state = {
         users: [],
         availableIps: [],
@@ -1121,6 +1296,7 @@
         todayCn: '',
         activeTab: 'main',
         viewMode: 'card',
+        priorityFilter: 'all',
         drawerUser: null,
         resetResultUrl: '',
         busy: false,
@@ -1131,6 +1307,11 @@
         settingsHydrated: false,
         settingsDirty: false,
         autoDisable: false,
+        qosEnabled: true,
+        qosTotalMbps: 500,
+        qosProfile: 'balanced',
+        qosWeights: { admin: 45, vip: 35, standard: 20 },
+        qosDirty: false,
         wave: Array(60).fill(0),
         histUser: '',
         histUserSig: '',
@@ -1247,8 +1428,15 @@
       }
 
       function modeBadgeHtml(user) {
-        if (user.sub_mode === 'normal') return '<span class="badge accent">常规分流</span>';
-        return '<span class="badge">校园免流</span>';
+        if (user.sub_mode === 'normal') return '<span class="badge mode-normal">常规分流</span>';
+        return '<span class="badge mode-campus">校园免流</span>';
+      }
+
+      function priorityBadgeHtml(user) {
+        if (user.priority === 'vip') {
+          return '<span class="badge prio-vip" title="高级优先级（prio 1）">⚡</span>';
+        }
+        return '';
       }
 
       function speedBadgeHtml(user) {
@@ -1258,14 +1446,14 @@
         const parts = [];
         if (down > 0) parts.push(`↓${down}M`);
         if (up > 0) parts.push(`↑${up}M`);
-        return `<span class="badge warn" title="网速上限（Mbps）">限速 ${parts.join(' ')}</span>`;
+        return `<span class="badge warn" title="网速上限（Mbps）">${parts.join(' ')}</span>`;
       }
 
       function ipBadgeHtml(user) {
         const ips = Array.isArray(user.assigned_ips) ? user.assigned_ips : [];
         if (!ips.length) return '';
         const title = escapeHtml(`已绑定 IP：${ips.join(', ')}`);
-        return `<span class="badge accent" title="${title}">专属 IP ×${ips.length}</span>`;
+        return `<span class="badge accent" title="${title}">IP分配×${ips.length}</span>`;
       }
 
       function renderIpPicker(container, selectedIps) {
@@ -1591,31 +1779,109 @@
       }
 
       function renderUsers() {
-        const users = state.users;
-        if (!users.length) {
-          cardsBox.innerHTML = '<div class="empty-box" style="grid-column:1 / -1">暂无用户，点击右上角「＋ 新建用户」开始</div>';
-          tableBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:40px">暂无用户</td></tr>';
+        const allUsers = state.users;
+        const adminUser = allUsers.find(u => u.is_admin);
+        if (adminUser) {
+          const initial = escapeHtml((adminUser.username || '?').slice(0, 1).toUpperCase());
+          const uname = escapeHtml(adminUser.username);
+          const adminTitle = adminUser.note || '管理员';
+          const primaryTitle = escapeHtml(adminTitle);
+          const secondaryLine = `${uname} · ${escapeHtml(portsText(adminUser))}`;
+          adminZone.style.display = 'block';
+          adminZone.innerHTML = `<article class="admin-card" data-admin-user="${uname}">
+            <div class="admin-card-head">
+              <div class="admin-card-title"><span>管理员面板</span></div>
+              <div class="u-badges">
+                <span class="net-badge net-idle" data-field="net-badge">空闲</span>
+                <span class="badge prio-admin" title="最高优先级（prio 0）">👑</span>
+                ${modeBadgeHtml(adminUser)}
+              </div>
+            </div>
+            <div class="admin-card-main">
+              <div class="u-id">
+                <div class="avatar adm">${initial}</div>
+                <div style="min-width:0">
+                  <div class="u-name-row">
+                    <span class="u-name">${primaryTitle}</span>
+                  </div>
+                  <div class="u-ports">${secondaryLine}</div>
+                </div>
+              </div>
+              <div class="admin-metrics">
+                <div class="admin-stats">
+                  <div><span>实时速度</span><strong data-field="speed">—</strong></div>
+                  <div><span>上传</span><strong data-field="upload">—</strong></div>
+                  <div><span>下载</span><strong data-field="download">—</strong></div>
+                  <div><span>本月已用</span><strong data-field="used">—</strong></div>
+                </div>
+                <div>
+                  <div class="v-label" style="font-size:11px">
+                    <span data-field="quota-left"></span>
+                    <span data-field="quota-right"></span>
+                  </div>
+                  <div class="track" style="margin:4px 0 0;height:5px"><div class="bar" data-field="bar" style="width:0%"></div></div>
+                </div>
+              </div>
+              <div class="admin-actions">
+                <button class="btn sm" type="button" data-action="copy" data-user="${uname}">复制订阅</button>
+                <button class="btn sm primary" type="button" data-action="manage" data-user="${uname}">管理员设置</button>
+              </div>
+            </div>
+          </article>`;
+        } else {
+          adminZone.style.display = 'none';
+          adminZone.innerHTML = '';
+        }
+
+        const normalUsers = allUsers
+          .filter(u => !u.is_admin)
+          .map((u, idx) => ({ u, idx }))
+          .sort((a, b) => {
+            const pa = a.u.priority === 'vip' ? 0 : 1;
+            const pb = b.u.priority === 'vip' ? 0 : 1;
+            return pa !== pb ? pa - pb : a.idx - b.idx;
+          })
+          .map(x => x.u);
+
+        const filtered = state.priorityFilter === 'all'
+          ? normalUsers
+          : normalUsers.filter(u => (u.priority === 'vip' ? 'vip' : 'standard') === state.priorityFilter);
+
+        $('#users-title').textContent = '用户面板';
+
+        if (!normalUsers.length) {
+          cardsBox.innerHTML = '<div class="empty-box" style="grid-column:1 / -1">暂无普通用户，点击右上角「＋ 新建用户」开始添加</div>';
+          tableBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:40px">暂无普通用户</td></tr>';
+          return;
+        }
+        if (!filtered.length) {
+          cardsBox.innerHTML = '<div class="empty-box" style="grid-column:1 / -1">当前优先级筛选条件下暂无用户</div>';
+          tableBody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--muted);padding:40px">当前优先级筛选条件下暂无用户</td></tr>';
           return;
         }
 
-        cardsBox.innerHTML = users.map(u => {
+        cardsBox.innerHTML = filtered.map(u => {
           const initial = escapeHtml((u.username || '?').slice(0, 1).toUpperCase());
           const uname = escapeHtml(u.username);
+          const hasNote = Boolean(u.note);
+          const primaryTitle = hasNote ? escapeHtml(u.note) : uname;
+          const secondaryLine = hasNote
+            ? `${uname} · ${escapeHtml(portsText(u))}`
+            : escapeHtml(portsText(u));
           return `<article class="u-card${u.enabled ? '' : ' is-disabled'}" data-card-user="${uname}">
             <div class="u-top">
               <div class="u-id">
-                <div class="avatar${u.is_admin ? ' adm' : ''}">${initial}</div>
+                <div class="avatar">${initial}</div>
                 <div style="min-width:0">
                   <div class="u-name-row">
-                    <span class="u-name">${uname}</span>
-                    <span class="u-role">${u.is_admin ? '管理员' : '普通用户'}</span>
+                    <span class="u-name">${primaryTitle}</span>
                   </div>
-                  ${u.note ? `<div class="u-note">${escapeHtml(u.note)}</div>` : ''}
-                  <div class="u-ports">${escapeHtml(portsText(u))}</div>
+                  <div class="u-ports">${secondaryLine}</div>
                 </div>
               </div>
               <div class="u-badges">
                 <span class="net-badge net-idle" data-field="net-badge">空闲</span>
+                ${priorityBadgeHtml(u)}
                 ${statusBadgeHtml(u)}
                 ${modeBadgeHtml(u)}
                 ${speedBadgeHtml(u)}
@@ -1646,16 +1912,21 @@
           </article>`;
         }).join('');
 
-        tableBody.innerHTML = users.map(u => {
+        tableBody.innerHTML = filtered.map(u => {
           const initial = escapeHtml((u.username || '?').slice(0, 1).toUpperCase());
           const uname = escapeHtml(u.username);
+          const hasNote = Boolean(u.note);
+          const primaryTitle = hasNote ? escapeHtml(u.note) : uname;
+          const secondaryLine = hasNote
+            ? `${uname} · ${escapeHtml(portsText(u))}`
+            : escapeHtml(portsText(u));
           return `<tr data-row-user="${uname}">
             <td>
               <div class="t-user">
-                <div class="avatar${u.is_admin ? ' adm' : ''}">${initial}</div>
+                <div class="avatar">${initial}</div>
                 <div>
-                  <div style="font-weight:650">${uname}</div>
-                  <div class="v-sub" style="font-size:11px">${u.is_admin ? '管理员' : '普通用户'} · ${escapeHtml(portsText(u))}</div>
+                  <div style="font-weight:650">${primaryTitle}</div>
+                  <div class="v-sub" style="font-size:11px">${secondaryLine}</div>
                 </div>
               </div>
             </td>
@@ -1663,8 +1934,7 @@
             <td><span class="net-badge net-idle" data-field="net-badge">空闲</span></td>
             <td>
               <div class="t-meta-col">
-                ${u.note ? `<span style="font-size:12px">${escapeHtml(u.note)}</span>` : ''}
-                <div style="display:flex;gap:5px;flex-wrap:wrap">${modeBadgeHtml(u)}${speedBadgeHtml(u)}${ipBadgeHtml(u)}${expiryBadgeHtml(u)}</div>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">${priorityBadgeHtml(u)}${modeBadgeHtml(u)}${speedBadgeHtml(u)}${ipBadgeHtml(u)}${expiryBadgeHtml(u)}</div>
               </div>
             </td>
             <td data-field="speed">—</td>
@@ -1758,7 +2028,7 @@
         remEl.textContent = formatBytes(srvRem);
         remEl.className = srvRem <= 0 ? 'danger' : 'good';
 
-        /* Settings tab hydration (only when not dirty) */
+        /* Settings & QoS tab hydration (only when not dirty) */
         $('#settings-cycle-note').textContent = `当前周期：${trafficMonth}（UTC+8）`;
         if (!state.settingsDirty) {
           $('#set-quota-tb').value = data.server_monthly_quota_tb ?? 4;
@@ -1767,13 +2037,33 @@
           syncAutoDisableSwitch();
           state.settingsHydrated = true;
         }
+        if (!state.qosDirty) {
+          if (data.qos_enabled !== undefined) state.qosEnabled = Boolean(data.qos_enabled);
+          if (data.qos_total_mbps !== undefined) state.qosTotalMbps = Number(data.qos_total_mbps) || 500;
+          if (data.qos_profile && QOS_PROFILES[data.qos_profile]) {
+            state.qosProfile = data.qos_profile;
+          }
+          if (data.qos_weights && typeof data.qos_weights === 'object') {
+            state.qosWeights = {
+              admin: Number(data.qos_weights.admin || 45),
+              vip: Number(data.qos_weights.vip || 35),
+              standard: Number(data.qos_weights.standard || 20)
+            };
+          } else {
+            const p = QOS_PROFILES[state.qosProfile] || QOS_PROFILES.balanced;
+            state.qosWeights = { admin: p.admin, vip: p.vip, standard: p.standard };
+          }
+          $('#set-qos-mbps').value = state.qosTotalMbps;
+          syncQosSwitch();
+          syncQosProfileButtons();
+        }
+        syncQosVisuals();
 
         /* Users section */
         syncHistoryUserOptions();
-        $('#users-title').textContent = `用户与额度（${totals.user_count ?? state.users.length}）`;
-        const sig = `${state.todayCn}::` + state.users.map(u => [
+        const sig = `${state.todayCn}::${state.priorityFilter}::` + state.users.map(u => [
           u.username, u.is_admin ? 1 : 0, u.enabled ? 1 : 0, u.disabled_reason || '',
-          u.note || '', u.expires_at || '', u.sub_mode || 'campus',
+          u.note || '', u.expires_at || '', u.sub_mode || 'campus', u.priority || 'standard',
           (u.assigned_ips || []).join(','), u.down_mbps || 0, u.up_mbps || 0,
           u.hysteria2_port, u.tuic_port || '', u.uses_server_quota ? 1 : 0
         ].join(':')).join('|');
@@ -1784,10 +2074,16 @@
         }
 
         state.users.forEach(u => {
-          const card = cardsBox.querySelector(`[data-card-user="${CSS.escape(u.username)}"]`);
-          if (card) fillUserNode(card, u);
-          const row = tableBody.querySelector(`[data-row-user="${CSS.escape(u.username)}"]`);
-          if (row) fillUserNode(row, u);
+          const escName = CSS.escape(u.username);
+          if (u.is_admin) {
+            const adminCard = adminZone.querySelector(`[data-admin-user="${escName}"]`);
+            if (adminCard) fillUserNode(adminCard, u);
+          } else {
+            const card = cardsBox.querySelector(`[data-card-user="${escName}"]`);
+            if (card) fillUserNode(card, u);
+            const row = tableBody.querySelector(`[data-row-user="${escName}"]`);
+            if (row) fillUserNode(row, u);
+          }
         });
 
         const drSig = state.users.map(u => `${u.username}:${(u.direct_rule_groups || []).join(',')}`).join('|');
@@ -1904,7 +2200,7 @@
         }
       }
 
-      /* View Mode Toggle */
+      /* View Mode & Priority Filter */
       function setViewMode(mode) {
         state.viewMode = mode;
         cardsBox.style.display = mode === 'card' ? 'grid' : 'none';
@@ -1915,25 +2211,60 @@
       $('#mode-card').addEventListener('click', () => setViewMode('card'));
       $('#mode-table').addEventListener('click', () => setViewMode('table'));
 
+      $('#prio-filter').addEventListener('click', e => {
+        const btn = e.target.closest('button[data-prio]');
+        if (!btn) return;
+        state.priorityFilter = btn.dataset.prio || 'all';
+        $$('#prio-filter button').forEach(b => b.classList.toggle('active', b === btn));
+        state.signature = '';
+        renderUsers();
+        state.users.forEach(u => {
+          const escName = CSS.escape(u.username);
+          if (u.is_admin) {
+            const adminCard = adminZone.querySelector(`[data-admin-user="${escName}"]`);
+            if (adminCard) fillUserNode(adminCard, u);
+          } else {
+            const card = cardsBox.querySelector(`[data-card-user="${escName}"]`);
+            if (card) fillUserNode(card, u);
+            const row = tableBody.querySelector(`[data-row-user="${escName}"]`);
+            if (row) fillUserNode(row, u);
+          }
+        });
+      });
+
       /* Manage Drawer */
       function openDrawer(user) {
+        const isAdmin = Boolean(user.is_admin);
+        const displayNote = user.note || (isAdmin ? '管理员' : '');
         state.drawerUser = user.username;
-        $('#d-name').textContent = user.username;
-        $('#d-role').textContent = `${user.is_admin ? '管理员' : '普通用户'} · ${portsText(user)}`;
-        $('#d-note').value = user.note || '';
-        $('#d-quota').value = user.quota_gb ?? 0;
+        $('#d-name').textContent = displayNote ? displayNote : user.username;
+        $('#d-role').textContent = displayNote
+          ? `${user.username} · ${isAdmin ? '管理员' : '普通用户'} · ${portsText(user)}`
+          : `${isAdmin ? '管理员' : '普通用户'} · ${portsText(user)}`;
+        $('#d-note').value = displayNote;
         $('#d-mode').value = user.sub_mode === 'normal' ? 'normal' : 'campus';
-        $('#d-exp').value = user.is_admin ? '' : (user.expires_at || '');
-        $('#d-down-mbps').value = Number(user.down_mbps || 0);
-        $('#d-up-mbps').value = Number(user.up_mbps || 0);
-        $('#d-speed-help').textContent = state.tcSupported
-          ? 'Hysteria2 上下行原生硬限速；TUIC 下载方向已启用 Linux tc 网卡限速。'
-          : 'Hysteria2 上下行原生硬限速；当前环境未检测到 Linux tc，TUIC 暂不限速。';
-        renderIpPicker($('#d-ip-list'), user.assigned_ips || []);
 
-        $('#d-exp-field').style.display = user.is_admin ? 'none' : 'flex';
-        $('#d-danger-zone').style.display = user.is_admin ? 'none' : 'grid';
-        $('#d-toggle-btn').textContent = user.enabled ? '停用该用户' : '启用该用户';
+        $('#d-admin-notice').style.display = isAdmin ? 'block' : 'none';
+        $('#d-quota-field').style.display = isAdmin ? 'none' : 'flex';
+        $('#d-priority-field').style.display = isAdmin ? 'none' : 'flex';
+        $('#d-exp-field').style.display = isAdmin ? 'none' : 'flex';
+        $('#d-speed-field').style.display = isAdmin ? 'none' : 'flex';
+        $('#d-ip-field').style.display = isAdmin ? 'none' : 'flex';
+        $('#d-danger-zone').style.display = isAdmin ? 'none' : 'grid';
+        $('#d-quota').required = !isAdmin;
+
+        if (!isAdmin) {
+          $('#d-quota').value = user.quota_gb ?? 0;
+          $('#d-priority').value = user.priority === 'vip' ? 'vip' : 'standard';
+          $('#d-exp').value = user.expires_at || '';
+          $('#d-down-mbps').value = Number(user.down_mbps || 0);
+          $('#d-up-mbps').value = Number(user.up_mbps || 0);
+          $('#d-speed-help').textContent = state.tcSupported
+            ? 'Hysteria2 上下行原生硬限速；TUIC 下载方向已启用 Linux tc 网卡限速。'
+            : 'Hysteria2 上下行原生硬限速；当前环境未检测到 Linux tc，TUIC 暂不限速。';
+          renderIpPicker($('#d-ip-list'), user.assigned_ips || []);
+          $('#d-toggle-btn').textContent = user.enabled ? '停用该用户' : '启用该用户';
+        }
 
         drawerMask.classList.add('open');
         drawer.classList.add('open');
@@ -2224,31 +2555,40 @@
         e.preventDefault();
         const user = state.users.find(u => u.username === state.drawerUser);
         if (!user) return;
-        const expiresAt = user.is_admin ? '' : $('#d-exp').value.trim();
-        if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
-          toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
-          return;
+        let payload;
+        if (user.is_admin) {
+          payload = {
+            note: $('#d-note').value.trim(),
+            sub_mode: $('#d-mode').value
+          };
+        } else {
+          const expiresAt = $('#d-exp').value.trim();
+          if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
+            toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
+            return;
+          }
+          const quotaGb = Number($('#d-quota').value);
+          if (!Number.isFinite(quotaGb) || quotaGb < 0) {
+            toast('流量限额必须为不小于 0 的数字', true);
+            return;
+          }
+          const downMbps = parseMbpsInput($('#d-down-mbps').value);
+          const upMbps = parseMbpsInput($('#d-up-mbps').value);
+          if (downMbps === null || upMbps === null) {
+            toast('网速上限请填写 0–100000 之间的整数（0 表示不限速）', true);
+            return;
+          }
+          payload = {
+            quota_gb: quotaGb,
+            note: $('#d-note').value.trim(),
+            expires_at: expiresAt,
+            sub_mode: $('#d-mode').value,
+            priority: $('#d-priority').value === 'vip' ? 'vip' : 'standard',
+            down_mbps: downMbps,
+            up_mbps: upMbps,
+            assigned_ips: readIpPicker($('#d-ip-list'))
+          };
         }
-        const quotaGb = Number($('#d-quota').value);
-        if (!Number.isFinite(quotaGb) || quotaGb < 0) {
-          toast('流量限额必须为不小于 0 的数字', true);
-          return;
-        }
-        const downMbps = parseMbpsInput($('#d-down-mbps').value);
-        const upMbps = parseMbpsInput($('#d-up-mbps').value);
-        if (downMbps === null || upMbps === null) {
-          toast('网速上限请填写 0–100000 之间的整数（0 表示不限速）', true);
-          return;
-        }
-        const payload = {
-          quota_gb: quotaGb,
-          note: $('#d-note').value.trim(),
-          expires_at: expiresAt,
-          sub_mode: $('#d-mode').value,
-          down_mbps: downMbps,
-          up_mbps: upMbps,
-          assigned_ips: readIpPicker($('#d-ip-list'))
-        };
         await mutate(
           `/users/${encodeURIComponent(user.username)}/profile`,
           'PATCH',
@@ -2370,6 +2710,7 @@
           openDrawer(user);
         }
       }
+      adminZone.addEventListener('click', handleUserAction);
       cardsBox.addEventListener('click', handleUserAction);
       tableBody.addEventListener('click', handleUserAction);
 
@@ -2391,6 +2732,7 @@
         $('#c-quota').value = '100';
         $('#c-note').value = '';
         $('#c-mode').value = 'campus';
+        $('#c-priority').value = 'standard';
         $('#c-exp').value = '';
         $('#c-down-mbps').value = '0';
         $('#c-up-mbps').value = '0';
@@ -2424,6 +2766,7 @@
           note: $('#c-note').value.trim(),
           expires_at: expiresAt,
           sub_mode: $('#c-mode').value,
+          priority: $('#c-priority').value === 'vip' ? 'vip' : 'standard',
           down_mbps: downMbps,
           up_mbps: upMbps,
           assigned_ips: readIpPicker($('#c-ip-list'))
@@ -2498,6 +2841,93 @@
           }
         );
         if (res) state.settingsDirty = false;
+      });
+
+      /* QoS Settings Form */
+      function syncQosSwitch() {
+        const sw = $('#set-qos-enabled');
+        if (!sw) return;
+        sw.classList.toggle('on', state.qosEnabled);
+        sw.setAttribute('aria-checked', String(state.qosEnabled));
+      }
+      function syncQosProfileButtons() {
+        $$('#qos-profiles button[data-qos-profile]').forEach(btn => {
+          btn.classList.toggle('active', btn.dataset.qosProfile === state.qosProfile);
+        });
+      }
+      function syncQosVisuals() {
+        const badge = $('#qos-tc-badge');
+        if (badge) {
+          if (state.tcSupported) {
+            badge.className = 'badge good';
+            badge.textContent = '内核 tc 已就绪';
+          } else {
+            badge.className = 'badge warn';
+            badge.textContent = '仅支持 Hy2 协议限速';
+          }
+        }
+        const w = state.qosWeights || { admin: 45, vip: 35, standard: 20 };
+        const a = Math.max(0, Number(w.admin || 45));
+        const v = Math.max(0, Number(w.vip || 35));
+        const s = Math.max(0, Number(w.standard || 20));
+        const sum = Math.max(1, a + v + s);
+        $('#qos-seg-admin').style.width = `${(a / sum * 100).toFixed(1)}%`;
+        $('#qos-seg-vip').style.width = `${(v / sum * 100).toFixed(1)}%`;
+        $('#qos-seg-std').style.width = `${(s / sum * 100).toFixed(1)}%`;
+        $('#qos-lbl-admin').textContent = `管理员 ${a}% (prio 0)`;
+        $('#qos-lbl-vip').textContent = `高级 ${v}% (prio 1)`;
+        $('#qos-lbl-std').textContent = `普通 ${s}% (prio 2)`;
+      }
+      $('#set-qos-enabled').addEventListener('click', () => {
+        state.qosEnabled = !state.qosEnabled;
+        state.qosDirty = true;
+        syncQosSwitch();
+      });
+      $('#set-qos-mbps').addEventListener('input', () => { state.qosDirty = true; });
+      $('#qos-presets').addEventListener('click', e => {
+        const btn = e.target.closest('button[data-qos-mbps]');
+        if (!btn) return;
+        $('#set-qos-mbps').value = btn.dataset.qosMbps;
+        state.qosDirty = true;
+      });
+      $('#qos-profiles').addEventListener('click', e => {
+        const btn = e.target.closest('button[data-qos-profile]');
+        if (!btn) return;
+        const prof = btn.dataset.qosProfile;
+        if (!QOS_PROFILES[prof]) return;
+        state.qosProfile = prof;
+        state.qosWeights = {
+          admin: QOS_PROFILES[prof].admin,
+          vip: QOS_PROFILES[prof].vip,
+          standard: QOS_PROFILES[prof].standard
+        };
+        state.qosDirty = true;
+        syncQosProfileButtons();
+        syncQosVisuals();
+      });
+      $('#qos-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const raw = $('#set-qos-mbps').value.trim();
+        const qosMbps = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isInteger(qosMbps) || qosMbps < 10 || qosMbps > 10000) {
+          toast('服务器出站总带宽基准必须为 10–10000 之间的整数（Mbps）', true);
+          return;
+        }
+        const res = await mutate(
+          '/server-quota',
+          'PATCH',
+          {
+            qos_enabled: state.qosEnabled,
+            qos_total_mbps: qosMbps,
+            qos_profile: state.qosProfile
+          },
+          'QoS 流量分级设置已保存',
+          {
+            btn: $('#qos-submit'),
+            loadingText: '保存中…'
+          }
+        );
+        if (res) state.qosDirty = false;
       });
 
       /* Server Health (5s independent polling via GET api/system) */

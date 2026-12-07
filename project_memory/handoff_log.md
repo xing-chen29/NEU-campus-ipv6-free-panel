@@ -1,11 +1,11 @@
 # 阶段进度与交接日志
 
 ## 当前状态（最近更新：2026-12-07）
-- **项目阶段**：已完成全部核心功能、按用户 IP 分配与双协议网速上限，以及全栈 4 层上线前全面质检与修复（`sing-box.sh` 已升级至 `v2.0.0-panel (2026.12.07)`）。
+- **项目阶段**：已完成全部核心功能、按用户 IP 分配与双协议网速上限、全栈 4 层上线前质检与修复，以及三级 QoS 流量分级（HTB + `prio 0/1/2` + `fq_codel`）与管理员专属面板分离（`sing-box.sh` 已升级至 `v2.0.0-panel (2026.12.07)`）。
 - **验证基线**：
-  - `python -m unittest discover -s . -p "test_*.py" -v`：**28/28 全部通过**（含 `sing-box.sh` 内嵌 Base64 字节级一致性校验）。
+  - `python -m unittest discover -s . -p "test_*.py" -v`：**29/29 全部通过**（含 `sing-box.sh` 内嵌 Base64 字节级一致性校验）。
   - `bash -n sing-box.sh`：exit 0；`admin-page.html` 内联 JS 经 `node --check` 语法检查通过。
-  - 临时端口 HTTP 端到端冒烟（`/admin`、`/admin/api/users` 创建/修改/删除及 `assigned_ips`、`down_mbps`/`up_mbps`）全部通过。
+  - 临时端口 HTTP 端到端冒烟（`/admin` 含 `#admin-zone`/`#prio-filter`/`#qos-form`、管理员护栏 400/200、普通用户 `priority` 创建/修改、`PATCH /server-quota` QoS 开关与总带宽）全部通过。
   - 实机 VPS（Ubuntu 20.04 / Python 3.8.2 / Nginx 独立配置）与 Clash Verge Rev 客户端实测通过。
 - **未决待办**：无阻塞项。
 
@@ -30,9 +30,10 @@
    - 保存时直接内联 `- DOMAIN-SUFFIX,<domain>,DIRECT` 到各用户订阅文件，零客户端额外轮询。
    - 内置 `POST /admin/api/direct-rules/check`（SSRF 内网拦截 + 10 线程 TCP/TLS 443/80 探测 + `www.` 回退），前端支持全局测速卡片、按分组批量检测与单站点状态/延迟徽标。
    - 附带 `neu-library-direct-rules.csv`（84 条东北大学图书馆学术库根域名）。
-6. **按用户 IP 分配与双协议网速上限**
+6. **按用户 IP 分配、双协议网速上限与三级 QoS 流量分级**
    - 自动发现可用公网 IPv4/IPv6；勾选专属 IP 后过滤订阅节点，并在 `35_sbuser_outbound_routes.json` 生成独立 `direct` outbound 绑定首 IPv4/IPv6；若勾选网卡存在但模板缺失的 IP 会自动克隆模板节点，不再静默回退全 IP。
-   - Hysteria2 服务端原生上下行硬限速；TUIC 通过 Linux `tc` HTB + `mangle/SBU_TC` 对下载方向限速（支持 16 进制 `classid`/`fwmark` 与重启后自动恢复，无 `tc` 环境优雅降级）。
+   - Hysteria2 服务端原生上下行硬限速；三级 QoS（`sync_qos_and_tc_limits`）基于 Linux `tc` HTB + `prio 0/1/2` + `fq_codel` 覆盖 Hy2 & TUIC 双端口，内置 4 套流量分配挡位（`balanced` 45/35/20、`admin_first` 60/25/15、`dual_high` 40/45/15、`fair` 34/33/33）+ 系统保底 `1:99` `prio 0`，未单独限速的所有用户闲时均可跑满总带宽、高峰严格分级，关闭 QoS 时降级为 TUIC 独立限速，支持重启自动恢复。
+   - 管理员享有绝对无限制护栏（默认备注「管理员」且可修改，后端拒绝对管理员设置限速/IP/配额/到期/降级，前端拆出顶部独立 `#admin-zone`「管理员面板」卡片与精简设置抽屉，黑底 `👑` 徽标、无“无限制”多余标签）；普通用户区标题「用户面板」支持 `全部`/`⚡ 高级`/`普通` 筛选、紫底 `⚡` 徽标、隐藏普通优先级、限速去“限速”字样、`IP分配×N`、同强调度双色模式徽标、备注加粗置顶；「账单与设置」页新增「QoS 流量分级保障」卡片。
 7. **交互体验、写入稳定性与运维脚本加固**
    - `validate_and_reload()` 在写接口返回 HTTP 200/201 后延迟 0.35s 异步执行 `systemctl reload sing-box`（服务优雅退出时 flush 待执行的 Timer），彻底消除经由 VPS 代理访问 `/admin` 时的连接中断与透明重放问题。
    - 创建/删除/重置/抽屉保存均具备 `state.busy` 防重入锁、`Esc`/取消按钮关闭锁、极简毛玻璃加载环 → 绿色对勾过渡动画，以及小屏弹窗滚动支持。
