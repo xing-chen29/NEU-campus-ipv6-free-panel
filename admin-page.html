@@ -196,8 +196,30 @@
       background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
     }
 
-    /* QoS Settings Card */
-    .settings-stack { display: grid; gap: 18px; max-width: 600px; }
+    /* Settings Grid & QoS Card */
+    .settings-stack {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+      align-items: stretch;
+    }
+    .settings-card {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      height: 100%;
+      min-width: 0;
+    }
+    .settings-head { display: flex; flex-direction: column; gap: 4px; }
+    .settings-head-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .settings-head-row h2 { margin: 0; font-size: 17px; min-width: 0; }
+    .settings-foot {
+      display: flex; align-items: center; justify-content: flex-end; gap: 12px;
+      margin-top: auto; padding-top: 6px;
+    }
+    .settings-foot.between { justify-content: space-between; }
     .qos-bar {
       display: flex; height: 10px; border-radius: 99px; overflow: hidden;
       background: var(--surface-2); gap: 2px;
@@ -742,7 +764,7 @@
       .topbar { grid-template-columns: 1fr; justify-items: start; }
       .pill-nav { order: 3; }
       .top-right { position: absolute; top: 20px; right: 24px; }
-      .overview-grid, .user-cards, .placeholder-grid, .rules-split, .site-list { grid-template-columns: 1fr; }
+      .overview-grid, .user-cards, .settings-stack, .placeholder-grid, .rules-split, .site-list { grid-template-columns: 1fr; }
       .admin-card-main { grid-template-columns: 1fr; }
       .admin-actions { justify-content: flex-start; }
       .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -933,10 +955,12 @@
     <!-- TAB 3: BILLING & SETTINGS -->
     <section class="view" id="tab-settings">
       <div class="settings-stack">
-        <form class="card-panel" id="settings-form" style="display:grid;gap:16px">
-          <div>
-            <h2 style="margin:0;font-size:17px">账单周期与超额策略</h2>
-            <div class="v-sub" style="margin-top:4px">统一按北京时间（UTC+8）执行；修改账单日不会清零当前周期已用流量</div>
+        <form class="card-panel settings-card" id="settings-form">
+          <div class="settings-head">
+            <div class="settings-head-row">
+              <h2>账单周期与超额策略</h2>
+            </div>
+            <div class="v-sub">统一按北京时间（UTC+8）执行；修改账单日不会清零当前周期已用流量</div>
           </div>
 
           <div class="field">
@@ -959,19 +983,19 @@
             <button class="switch" type="button" id="set-auto-disable" role="switch" aria-checked="false" aria-label="超额自动停用普通用户"></button>
           </div>
 
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <div class="settings-foot between">
             <span class="v-sub" id="settings-cycle-note">当前账单周期：—</span>
             <button class="btn primary" type="submit" id="settings-submit">保存设置</button>
           </div>
         </form>
 
-        <form class="card-panel" id="night-free-form" style="display:grid;gap:16px">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <div>
-              <h2 style="margin:0;font-size:17px">夜间校园网免费时段直连</h2>
-              <div class="v-sub" style="margin-top:4px">对所有「校园免流」订阅统一生效（北京时间UTC+8）；「常规分流」用户全天国内直连不受影响</div>
+        <form class="card-panel settings-card" id="night-free-form">
+          <div class="settings-head">
+            <div class="settings-head-row">
+              <h2>夜间校园网免费时段直连</h2>
+              <span class="badge" id="night-free-badge">已关闭</span>
             </div>
-            <span class="badge" id="night-free-badge">已关闭</span>
+            <div class="v-sub">对所有「校园免流」订阅统一生效（北京时间UTC+8）；「常规分流」用户全天国内直连不受影响</div>
           </div>
 
           <div class="switch-row">
@@ -1003,18 +1027,18 @@
 
           <div class="help" id="night-free-help">防计费安全缓冲：客户端每60秒自动同步，服务端实际于00:01开启直连、04:57提前3分钟切回纯IPv6免流，防止05:00计费恢复后偷跑校园网流量。首次升级后请让已导入旧订阅的客户端点一次「刷新订阅」（此后每天到点自动切换）；切回时Clash不会主动断开已建立的持续连接，请勿跨05:00挂单连接直连大文件下载。</div>
 
-          <div style="display:flex;align-items:center;justify-content:flex-end">
+          <div class="settings-foot">
             <button class="btn primary" type="submit" id="night-submit">保存夜间直连设置</button>
           </div>
         </form>
 
-        <form class="card-panel" id="qos-form" style="display:grid;gap:16px">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
-            <div>
-              <h2 style="margin:0;font-size:17px">QoS 流量分级保障</h2>
-              <div class="v-sub" style="margin-top:4px">基于 Linux HTB + prio + fq_codel，对 Hysteria2 与 TUIC 双协议统一调度</div>
+        <form class="card-panel settings-card" id="qos-form">
+          <div class="settings-head">
+            <div class="settings-head-row">
+              <h2>QoS 流量分级保障</h2>
+              <span class="badge" id="qos-tc-badge">检测中</span>
             </div>
-            <span class="badge" id="qos-tc-badge">检测中</span>
+            <div class="v-sub">基于 Linux HTB + prio + fq_codel，对 Hysteria2 与 TUIC 双协议统一调度</div>
           </div>
 
           <div class="switch-row">
@@ -1060,7 +1084,7 @@
             <div class="help">未单独限速的所有用户（管理员 / 高级 / 普通）在空闲时段均可无限制跑满总带宽；晚高峰并发时按 管理员 &gt; 高级 &gt; 普通 严格优先发包；单独设置了个人网速上限的用户全天候不超过该上限。</div>
           </div>
 
-          <div style="display:flex;align-items:center;justify-content:flex-end">
+          <div class="settings-foot">
             <button class="btn primary" type="submit" id="qos-submit">保存 QoS 设置</button>
           </div>
         </form>
