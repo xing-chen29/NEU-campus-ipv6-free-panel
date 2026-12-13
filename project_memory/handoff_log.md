@@ -68,18 +68,23 @@ Set-Location 'd:\Agents\Google\免流\project'
 python -m unittest discover -s . -p "test_*.py" -v
 ```
 
-### 2. VPS 端安全热更新（用最新精确 commit SHA 绕过 GitHub Raw 5 分钟缓存）
+### 2. VPS 端不断SSH安全热更新（用最新精确commit SHA绕过GitHub Raw 5分钟缓存）
 ```bash
-# 仅更新后端 sb-user.py（把 <SHA> 换成最新 git short SHA）
-wget --no-check-certificate -O /etc/sing-box/sb-user.py \
+# 仅更新订阅/Web后台（未改动sing-box入站JSON结构时，用collect代替render，只重生成订阅不重启sing-box，SSH零断连）
+wget --no-check-certificate -O /etc/sing-box/sb-user.py.new \
   "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/<SHA>/sb-user.py" \
-  && chmod 700 /etc/sing-box/sb-user.py \
-  && systemctl restart sb-user-web.service \
-  && /etc/sing-box/sb-user.py render \
-  && systemctl is-active sb-user-web.service
-
-# 若同时更新了前端 admin-page.html
-wget --no-check-certificate -O /etc/sing-box/admin-page.html \
+  && wget --no-check-certificate -O /etc/sing-box/admin-page.html.new \
   "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/<SHA>/admin-page.html" \
-  && chmod 600 /etc/sing-box/admin-page.html
+  && python3 -m py_compile /etc/sing-box/sb-user.py.new \
+  && chmod 700 /etc/sing-box/sb-user.py.new \
+  && chmod 600 /etc/sing-box/admin-page.html.new \
+  && mv -f /etc/sing-box/sb-user.py.new /etc/sing-box/sb-user.py \
+  && mv -f /etc/sing-box/admin-page.html.new /etc/sing-box/admin-page.html \
+  && ln -sf /etc/sing-box/sb-user.py /usr/bin/sb-user \
+  && systemctl restart sb-user-web.service \
+  && /etc/sing-box/sb-user.py collect \
+  && systemctl is-active sing-box sb-user-web.service
+
+# 若确实修改了sing-box入站JSON配置需要重载sing-box且当前SSH走了代理，用systemd-run后台执行避免SSH断线中断后续步骤：
+# systemd-run --on-active=1s /etc/sing-box/sb-user.py render
 ```

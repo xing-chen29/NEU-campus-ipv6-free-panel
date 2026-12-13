@@ -51,3 +51,9 @@
 ## 12. 前端抽屉/弹窗与滚动画布陷阱
 - **坑点 A**：抽屉 DOM 变量名为 `drawer`（不是 `drawerEl`），传错会引发 `ReferenceError` 导致保存资料失败。
 - **坑点 B**：768p 等小屏下 `dialog` 若未设 `max-height` 与 `.dialog-body { overflow-y: auto; }` 会截断底部提交按钮；可滚动容器内的 `.async-overlay` 必须对齐 `container.scrollTop`/`clientHeight`。
+
+## 13. 开着Clash TUN代理连SSH时运行`sb-user render`会掐断SSH会话
+- **根因**：客户端开启TUN模式并用VPS的IPv4地址连SSH时，SSH流量本身走了VPS上的`sing-box`代理；而`sb-user render`内部调用`apply_runtime()`重启`sing-box`，瞬间切断SSH连接。
+- **规避**：
+  1. 未改动`sing-box`入站配置（仅改Web后台或Clash订阅模板）的热更新，一律用`/etc/sing-box/sb-user.py collect`替代`sb-user render`——它会刷新全部用户订阅文件但**不重启`sing-box`**，SSH全程不断线。
+  2. 若必须重载`sing-box`入站配置，用`systemd-run --on-active=1s /etc/sing-box/sb-user.py render`交给systemd脱离当前SSH终端执行，或者在SSH工具里改填VPS的**IPv6地址**（并在直连规则加该IPv6直连），即可走校园网原生免费IPv6直连SSH，就算停掉`sing-box`也不会掉线。
