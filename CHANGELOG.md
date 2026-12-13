@@ -2,6 +2,15 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [2026-12-13] — Night Campus Free-Window Auto-Direct & Dual-Stack Overseas Routing (`v2.1.0-panel`)
+
+- **Global Night Free-Window Toggle (`night_free_*`)**: Added global settings (`night_free_enabled` default `0`, `night_free_start` default `00:00`, `night_free_end` default `05:00`, UTC+8, cross-midnight supported) via `PATCH /admin/api/server-quota` and `GET /admin/api/users`, plus the「夜间校园网免费时段直连」card with live status badge (`已关闭` / `待命中` / `🌙 生效中`) and quick time presets in `admin-page.html`.
+- **Billing Safety Buffer**: Enforces a 1-minute start delay and 3-minute early cutback (`00:00–05:00` → effective `00:01–04:57` UTC+8) paired with 60-second client polling so all `campus` clients return to IPv6-only免流 before `05:00` billing resumes.
+- **Zero-Nginx-Change Dynamic Rule & Proxy Pools**:
+  - Reuses allowlisted `/user/<token>/direct-rules?mode=night-cn` (lock-free read-only SQLite) to serve `GEOSITE,cn` + `GEOIP,CN` (`DIRECT`) during the active window (placed after `reject` and above `QQ.exe`/`Weixin.exe` so PC QQ/WeChat domestic transfers also use free local bandwidth at night while resuming `💬 QQ/微信分流` during the day) and `payload: []` outside it.
+  - Upgrades `campus` mode `仅IPv6节点` provider to `/user/<token>/proxies?pool=auto` (`interval: 60`, `lazy: false` on `♻️ 自动选择`), serving IPv6-only nodes during billed hours and unlocking IPv4+IPv6 dual-stack latency auto-selection during the free night window.
+- **Installer & Tests**: Synced embedded Base64 payloads in `sing-box.sh` (`v2.1.0-panel`) and expanded `test_sb_user.py` to 30 unit tests.
+
 ## [2026-12-07] — 3-Tier QoS Traffic Shaping, Admin Dedicated Zone & Pre-Launch Hardening
 
 - **3-Tier QoS (HTB + `prio 0/1/2` + `fq_codel`)**: Added `users.priority` (`admin` / `vip` / `standard`) and `meta` keys `qos_enabled` (default `1`) and `qos_total_mbps` (default `500`, `10..10000`). Shapes both Hysteria2 and TUIC egress ports (`1:10` admin 45% `prio 0`, `1:20` vip 35% `prio 1`, `1:30` standard 20% `prio 2`, `1:99` system reserve `prio 0`) with `fq_codel` leaf queues and full bandwidth borrowing during idle periods; gracefully degrades to TUIC-only caps when QoS is disabled or cleans up when no caps apply.

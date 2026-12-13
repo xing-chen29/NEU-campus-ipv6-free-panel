@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -2201,6 +2202,233 @@ rules:
                 self.assertEqual(resp.status, 200)
             with contextlib.closing(sb_user.connect()) as conn:
                 self.assertEqual(sb_user.get_user(conn, "stduser")["priority"], "vip")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+    def test_night_free_window_buffer_dynamic_endpoints_and_web_api(self):
+        # Provide dual-stack (IPv6 + IPv4) base proxies and realistic campus template
+        (sb_user.SUBSCRIBE_DIR / "proxies").write_text(
+            'proxies:\n'
+            '  - {name: "hy2 [2001:db8::1]", type: hysteria2, server: 2001:db8::1, port: 11451, password: base-password, sni: example.com}\n'
+            '  - {name: "hy2 [198.51.100.8]", type: hysteria2, server: 198.51.100.8, port: 11451, password: base-password, sni: example.com}\n'
+            '  - {name: "tuic [2001:db8::1]", type: tuic, server: 2001:db8::1, port: 11452, uuid: 00000000-0000-4000-8000-000000000001, password: base-password, sni: example.com}\n'
+            '  - {name: "tuic [198.51.100.8]", type: tuic, server: 198.51.100.8, port: 11452, uuid: 00000000-0000-4000-8000-000000000001, password: base-password, sni: example.com}\n',
+            encoding="utf-8",
+        )
+        campus_tpl = """mixed-port: 7890
+proxy-providers:
+  所有节点:
+    type: http
+    url: http://192.0.2.1:8080/old-token/proxies
+    interval: 3600
+    override:
+      additional-suffix: " |v4v6"
+  仅IPv6节点:
+    type: http
+    url: http://192.0.2.1:8080/old-token/proxies
+    interval: 3600
+    # 节点名后缀是 [IP]，IPv6 地址含冒号，IPv4 不含 → 只留 IPv6。过滤发生在加后缀之前。
+    filter: ".*:.*"
+    override:
+      additional-suffix: " |v6"
+    health-check:
+      enable: true
+      url: https://www.gstatic.com/generate_204
+      interval: 300
+rule-providers:
+  direct-whitelist:
+    type: http
+    behavior: classical
+    url: https://example.invalid/direct.yaml
+    path: ./ruleset/direct-whitelist.yaml
+    interval: 300
+  reject:
+    type: http
+    behavior: domain
+    url: https://example.invalid/reject.txt
+    path: ./ruleset/reject.yaml
+    interval: 86400
+proxies:
+proxy-groups:
+  - name: 🚀 节点选择
+    type: select
+    use: ['所有节点']
+  - name: ♻️ 自动选择
+    type: url-test
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+    use: ['仅IPv6节点']
+  - name: 🆓 免流节点
+    type: select
+    proxies: ['♻️ 自动选择', '🚀 节点选择']
+    use: ['所有节点']
+  - name: 🛑 全球拦截
+    type: select
+    proxies: [REJECT, DIRECT]
+rules:
+  - RULE-SET,direct-whitelist,DIRECT
+  - RULE-SET,reject,🛑 全球拦截
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - MATCH,🆓 免流节点
+"""
+        (sb_user.SUBSCRIBE_DIR / "clash-campus-free").write_text(campus_tpl, encoding="utf-8")
+
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_init(conn, argparse.Namespace())
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            sb_user.cmd_add(conn, argparse.Namespace(username="alice", quota_gb="50", sub_mode="campus"))
+            sb_user.cmd_add(conn, argparse.Namespace(username="bob", quota_gb="50", sub_mode="normal"))
+            # Verify defaults: disabled, 00:00-05:00 -> effective 00:01-04:57
+            st0 = sb_user.night_free_status(conn, now=dt.datetime(2026, 12, 13, 2, 0, tzinfo=sb_user.TZ_CN))
+            self.assertFalse(st0["enabled"])
+            self.assertEqual(st0["start_time"], "00:00")
+            self.assertEqual(st0["end_time"], "05:00")
+            self.assertEqual(st0["effective_start"], "00:01")
+            self.assertEqual(st0["effective_end"], "04:57")
+            self.assertTrue(st0["in_window_now"])
+            self.assertFalse(st0["active_now"])
+
+            # Verify subscription rendering idempotency and exact rule ordering
+            sb_user.render_subscriptions(conn)
+            sb_user.render_subscriptions(conn)
+            alice = sb_user.get_user(conn, "alice")
+            bob = sb_user.get_user(conn, "bob")
+            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            bob_cfg = (sb_user.USERS_DIR / bob["token"] / "clash-campus-free").read_text(encoding="utf-8")
+
+            self.assertEqual(alice_cfg.count("night-cn-direct:"), 1)
+            self.assertIn(f"/user/{alice['token']}/proxies?pool=auto", alice_cfg)
+            self.assertIn(f"/user/{alice['token']}/direct-rules?mode=night-cn", alice_cfg)
+            self.assertNotIn('filter: ".*:.*"', alice_cfg)
+            self.assertIn('additional-suffix: " |auto"', alice_cfg)
+            self.assertIn("lazy: false", alice_cfg)
+            # Rule ordering: reject < IP-CIDR < night-cn-direct < QQ.exe < Weixin.exe < MATCH
+            idx_reject = alice_cfg.index("RULE-SET,reject,🛑 全球拦截")
+            idx_lan = alice_cfg.index("IP-CIDR,10.0.0.0/8,DIRECT,no-resolve")
+            idx_night = alice_cfg.index("RULE-SET,night-cn-direct,DIRECT")
+            idx_qq = alice_cfg.index("PROCESS-NAME,QQ.exe,💬 QQ/微信分流")
+            idx_wx = alice_cfg.index("PROCESS-NAME,Weixin.exe,💬 QQ/微信分流")
+            idx_match = alice_cfg.index("MATCH,🆓 免流节点")
+            self.assertTrue(idx_reject < idx_lan < idx_night < idx_qq < idx_wx < idx_match)
+
+            # Normal mode does not carry campus night-cn-direct or IPv6-only pool
+            self.assertNotIn("night-cn-direct", bob_cfg)
+            self.assertNotIn("pool=auto", bob_cfg)
+
+            # Buffer minute boundary checks for 00:00-05:00 (effective [00:01, 04:57))
+            sb_user.set_night_free_enabled(conn, True)
+            for hh, mm, expected in (
+                (23, 59, False),
+                (0, 0, False),   # 1-min start delay
+                (0, 1, True),    # active!
+                (2, 30, True),
+                (4, 56, True),
+                (4, 57, False),  # 3-min early cutback before 05:00!
+                (5, 0, False),
+                (12, 0, False),
+            ):
+                t_cn = dt.datetime(2026, 12, 13, hh, mm, 30, tzinfo=sb_user.TZ_CN)
+                self.assertEqual(
+                    sb_user.is_night_free_active_now(conn, now=t_cn),
+                    expected,
+                    f"unexpected active state at {hh:02d}:{mm:02d}",
+                )
+
+            # Cross-midnight window check: 23:30-05:30 -> effective [23:31, 05:27)
+            sb_user.set_night_free_window(conn, "23:30", "05:30")
+            for hh, mm, expected in (
+                (23, 30, False),
+                (23, 31, True),
+                (0, 0, True),
+                (5, 26, True),
+                (5, 27, False),
+                (14, 0, False),
+            ):
+                t_cn = dt.datetime(2026, 12, 13, hh, mm, 0, tzinfo=sb_user.TZ_CN)
+                self.assertEqual(sb_user.is_night_free_active_now(conn, now=t_cn), expected)
+
+            # Reset back to disabled 00:00-05:00 before testing HTTP Web API
+            sb_user.set_night_free_enabled(conn, False)
+            sb_user.set_night_free_window(conn, "00:00", "05:00")
+            alice_token = alice["token"]
+
+        server = sb_user.create_web_server(0)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thread.start()
+        base_http = f"http://127.0.0.1:{port}"
+        write_headers = {"X-SB-Admin": "1", "Content-Type": "application/json"}
+
+        def http_req(path, method="GET", payload=None):
+            data = None if payload is None else json.dumps(payload).encode("utf-8")
+            headers = write_headers if method != "GET" else {}
+            req = urllib.request.Request(f"{base_http}{path}", data=data, headers=headers, method=method)
+            return urllib.request.urlopen(req, timeout=5)
+
+        try:
+            # Admin page includes night-free form controls
+            with http_req("/admin") as resp:
+                page_html = resp.read().decode("utf-8")
+                self.assertIn('id="night-free-form"', page_html)
+                self.assertIn('id="night-free-badge"', page_html)
+
+            # Validation errors via PATCH /admin/api/server-quota
+            for bad_body in (
+                {"night_free_enabled": "yes"},
+                {"night_free_start": "25:00", "night_free_end": "05:00"},
+                {"night_free_start": "03:00", "night_free_end": "03:00"},
+                {"night_free_start": "03:00", "night_free_end": "03:05"},
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as bad_err:
+                    http_req("/admin/api/server-quota", "PATCH", bad_body)
+                self.assertEqual(bad_err.exception.code, 400)
+                bad_err.exception.close()
+
+            # Enable night-free 00:00-05:00 via Web API
+            with http_req(
+                "/admin/api/server-quota",
+                "PATCH",
+                {"night_free_enabled": True, "night_free_start": "00:00", "night_free_end": "05:00"},
+            ) as resp:
+                self.assertEqual(resp.status, 200)
+
+            # Mock daytime (14:00 UTC+8): night-cn returns empty, pool=auto returns ONLY IPv6 nodes
+            with unittest.mock.patch.object(
+                sb_user, "now_cn", return_value=dt.datetime(2026, 12, 13, 14, 0, tzinfo=sb_user.TZ_CN)
+            ):
+                with http_req(f"/user/{alice_token}/direct-rules?mode=night-cn") as resp:
+                    self.assertEqual(resp.read().decode("utf-8"), "payload: []\n")
+                with http_req(f"/user/{alice_token}/proxies?pool=auto") as resp:
+                    day_proxies = resp.read().decode("utf-8")
+                    self.assertIn("2001:db8::1", day_proxies)
+                    self.assertNotIn("198.51.100.8", day_proxies)
+                with http_req("/admin/api/users") as resp:
+                    ov_day = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(ov_day["night_free"]["enabled"])
+                    self.assertFalse(ov_day["night_free"]["active_now"])
+
+            # Mock nighttime (02:15 UTC+8): night-cn returns GEOSITE,cn + GEOIP,CN, pool=auto returns IPv6 + IPv4
+            with unittest.mock.patch.object(
+                sb_user, "now_cn", return_value=dt.datetime(2026, 12, 13, 2, 15, tzinfo=sb_user.TZ_CN)
+            ):
+                with http_req(f"/user/{alice_token}/direct-rules?mode=night-cn") as resp:
+                    night_rules = resp.read().decode("utf-8")
+                    self.assertIn("GEOSITE,cn", night_rules)
+                    self.assertIn("GEOIP,CN", night_rules)
+                with http_req(f"/user/{alice_token}/proxies?pool=auto") as resp:
+                    night_proxies = resp.read().decode("utf-8")
+                    self.assertIn("2001:db8::1", night_proxies)
+                    self.assertIn("198.51.100.8", night_proxies)
+                # Legacy /direct-rules without ?mode=night-cn remains untouched
+                with http_req(f"/user/{alice_token}/direct-rules") as resp:
+                    legacy_dr = resp.read().decode("utf-8")
+                    self.assertNotIn("GEOSITE,cn", legacy_dr)
+                with http_req("/admin/api/users") as resp:
+                    ov_night = json.loads(resp.read().decode("utf-8"))
+                    self.assertTrue(ov_night["night_free"]["active_now"])
         finally:
             server.shutdown()
             server.server_close()

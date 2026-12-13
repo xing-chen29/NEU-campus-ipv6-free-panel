@@ -965,6 +965,49 @@
           </div>
         </form>
 
+        <form class="card-panel" id="night-free-form" style="display:grid;gap:16px">
+          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <div>
+              <h2 style="margin:0;font-size:17px">夜间校园网免费时段直连</h2>
+              <div class="v-sub" style="margin-top:4px">对所有「校园免流」订阅统一生效（北京时间UTC+8）；「常规分流」用户全天国内直连不受影响</div>
+            </div>
+            <span class="badge" id="night-free-badge">已关闭</span>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div style="font-size:13px;font-weight:600">启用夜间免费时段自动直连与外网双栈择优</div>
+              <div class="v-sub">免费时段内国内网站与QQ/微信自动走本地DIRECT直连，外网自动放开IPv4+IPv6节点测速择优</div>
+            </div>
+            <button class="switch" type="button" id="set-night-enabled" role="switch" aria-checked="false" aria-label="启用夜间免费时段自动直连与外网双栈择优"></button>
+          </div>
+
+          <div class="field">
+            <label>校园网免费时间段（24小时制 HH:MM，支持跨午夜，北京时间UTC+8）</label>
+            <div class="speed-grid">
+              <div class="speed-sub">
+                <span>开始时间</span>
+                <input class="input" id="set-night-start" type="text" maxlength="5" value="00:00" placeholder="00:00" inputmode="numeric" autocomplete="off" required>
+              </div>
+              <div class="speed-sub">
+                <span>结束时间</span>
+                <input class="input" id="set-night-end" type="text" maxlength="5" value="05:00" placeholder="05:00" inputmode="numeric" autocomplete="off" required>
+              </div>
+            </div>
+            <div class="preset-row" id="night-presets">
+              <button class="preset-chip" type="button" data-night-start="00:00" data-night-end="05:00">00:00–05:00（默认）</button>
+              <button class="preset-chip" type="button" data-night-start="23:30" data-night-end="05:30">23:30–05:30</button>
+              <button class="preset-chip" type="button" data-night-start="23:00" data-night-end="06:00">23:00–06:00</button>
+            </div>
+          </div>
+
+          <div class="help" id="night-free-help">防计费安全缓冲：客户端每60秒自动同步，服务端实际于00:01开启直连、04:57提前3分钟切回纯IPv6免流，防止05:00计费恢复后偷跑校园网流量。首次升级后请让已导入旧订阅的客户端点一次「刷新订阅」（此后每天到点自动切换）；切回时Clash不会主动断开已建立的持续连接，请勿跨05:00挂单连接直连大文件下载。</div>
+
+          <div style="display:flex;align-items:center;justify-content:flex-end">
+            <button class="btn primary" type="submit" id="night-submit">保存夜间直连设置</button>
+          </div>
+        </form>
+
         <form class="card-panel" id="qos-form" style="display:grid;gap:16px">
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap">
             <div>
@@ -1312,6 +1355,13 @@
         qosProfile: 'balanced',
         qosWeights: { admin: 45, vip: 35, standard: 20 },
         qosDirty: false,
+        nightFreeEnabled: false,
+        nightFreeStart: '00:00',
+        nightFreeEnd: '05:00',
+        nightFreeEffectiveStart: '00:01',
+        nightFreeEffectiveEnd: '04:57',
+        nightFreeActiveNow: false,
+        nightFreeDirty: false,
         wave: Array(60).fill(0),
         histUser: '',
         histUserSig: '',
@@ -2058,6 +2108,22 @@
           syncQosProfileButtons();
         }
         syncQosVisuals();
+
+        const nf = (data.night_free && typeof data.night_free === 'object') ? data.night_free : null;
+        if (nf) {
+          state.nightFreeActiveNow = Boolean(nf.active_now);
+          state.nightFreeEffectiveStart = nf.effective_start || '00:01';
+          state.nightFreeEffectiveEnd = nf.effective_end || '04:57';
+          if (!state.nightFreeDirty) {
+            state.nightFreeEnabled = Boolean(nf.enabled);
+            state.nightFreeStart = nf.start_time || '00:00';
+            state.nightFreeEnd = nf.end_time || '05:00';
+            $('#set-night-start').value = state.nightFreeStart;
+            $('#set-night-end').value = state.nightFreeEnd;
+            syncNightFreeSwitch();
+          }
+        }
+        syncNightFreeVisuals();
 
         /* Users section */
         syncHistoryUserOptions();
@@ -2928,6 +2994,120 @@
           }
         );
         if (res) state.qosDirty = false;
+      });
+
+      /* Night Campus Free Window Form */
+      function normalizeHhmmInput(raw) {
+        const cleaned = String(raw || '').trim().replace(/：/g, ':');
+        const m = /^(\d{1,2}):([0-5]\d)$/.exec(cleaned);
+        if (!m) return null;
+        const h = Number(m[1]);
+        const min = Number(m[2]);
+        if (h === 24 && min === 0) return '00:00';
+        if (h < 0 || h > 23) return null;
+        return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+      }
+      function computeNightPreview(startStr, endStr) {
+        const s = normalizeHhmmInput(startStr);
+        const e = normalizeHhmmInput(endStr);
+        if (!s || !e) return null;
+        const [sh, sm] = s.split(':').map(Number);
+        const [eh, em] = e.split(':').map(Number);
+        const sMin = sh * 60 + sm;
+        const eMin = eh * 60 + em;
+        if (sMin === eMin) return null;
+        const dur = (eMin - sMin + 1440) % 1440;
+        if (dur < 10 || dur > 1430) return null;
+        const effS = (sMin + 1) % 1440;
+        const effE = (eMin - 3 + 1440) % 1440;
+        const fmt = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+        return { start: s, end: e, effStart: fmt(effS), effEnd: fmt(effE) };
+      }
+      function syncNightFreeSwitch() {
+        const sw = $('#set-night-enabled');
+        if (!sw) return;
+        sw.classList.toggle('on', state.nightFreeEnabled);
+        sw.setAttribute('aria-checked', String(state.nightFreeEnabled));
+      }
+      function syncNightFreeVisuals() {
+        const badge = $('#night-free-badge');
+        const helpEl = $('#night-free-help');
+        const preview = computeNightPreview($('#set-night-start').value, $('#set-night-end').value);
+        const effStart = preview ? preview.effStart : (state.nightFreeEffectiveStart || '00:01');
+        const effEnd = preview ? preview.effEnd : (state.nightFreeEffectiveEnd || '04:57');
+        const rawEnd = preview ? preview.end : (state.nightFreeEnd || '05:00');
+        if (badge) {
+          if (!state.nightFreeEnabled) {
+            badge.className = 'badge';
+            badge.textContent = '已关闭';
+          } else if (state.nightFreeActiveNow && !state.nightFreeDirty) {
+            badge.className = 'badge good';
+            badge.textContent = `🌙 生效中（${effStart}–${effEnd}）`;
+          } else {
+            badge.className = 'badge warn';
+            badge.textContent = `待命中（${effStart}–${effEnd}生效）`;
+          }
+        }
+        if (helpEl) {
+          helpEl.textContent = `防计费安全缓冲：客户端每60秒自动同步，服务端实际于${effStart}开启直连、${effEnd}提前3分钟切回纯IPv6免流，防止${rawEnd}计费恢复后偷跑校园网流量。首次升级后请让已导入旧订阅的客户端点一次「刷新订阅」（此后每天到点自动切换）；切回时Clash不会主动断开已建立的持续连接，请勿跨${rawEnd}挂单连接直连大文件下载。`;
+        }
+      }
+      $('#set-night-enabled').addEventListener('click', () => {
+        state.nightFreeEnabled = !state.nightFreeEnabled;
+        state.nightFreeDirty = true;
+        syncNightFreeSwitch();
+        syncNightFreeVisuals();
+      });
+      $('#set-night-start').addEventListener('input', () => {
+        state.nightFreeDirty = true;
+        syncNightFreeVisuals();
+      });
+      $('#set-night-end').addEventListener('input', () => {
+        state.nightFreeDirty = true;
+        syncNightFreeVisuals();
+      });
+      $('#night-presets').addEventListener('click', e => {
+        const btn = e.target.closest('button[data-night-start]');
+        if (!btn) return;
+        $('#set-night-start').value = btn.dataset.nightStart;
+        $('#set-night-end').value = btn.dataset.nightEnd;
+        state.nightFreeDirty = true;
+        syncNightFreeVisuals();
+      });
+      $('#night-free-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const s = normalizeHhmmInput($('#set-night-start').value);
+        const endVal = normalizeHhmmInput($('#set-night-end').value);
+        if (!s || !endVal) {
+          toast('请按24小时制HH:MM填写起止时间（例如00:00与05:00）', true);
+          return;
+        }
+        const preview = computeNightPreview(s, endVal);
+        if (!preview) {
+          toast('免费时段总时长需在10分钟至23小时50分钟之间，且起止时间不能相同', true);
+          return;
+        }
+        $('#set-night-start').value = s;
+        $('#set-night-end').value = endVal;
+        const res = await mutate(
+          '/server-quota',
+          'PATCH',
+          {
+            night_free_enabled: state.nightFreeEnabled,
+            night_free_start: s,
+            night_free_end: endVal
+          },
+          state.nightFreeEnabled
+            ? `夜间免费直连已开启（实际生效窗口 ${preview.effStart}–${preview.effEnd}）`
+            : '夜间免费直连设置已保存（当前关闭）',
+          {
+            btn: $('#night-submit'),
+            loadingText: '保存中…'
+          }
+        );
+        if (res) {
+          state.nightFreeDirty = false;
+        }
       });
 
       /* Server Health (5s independent polling via GET api/system) */

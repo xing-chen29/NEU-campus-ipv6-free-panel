@@ -27,3 +27,9 @@
 ## 6. 零外部依赖原则
 - 后端 `sb-user.py` 严格只用 Python 3.8 标准库（连通性探测用 `socket` + `ssl` + `ipaddress` + `concurrent.futures`）。
 - 前端 `admin-page.html` 严格单文件零 CDN（图表、环形图、日历选择器、加载动画全部原生实现），确保在内网/弱网/离线环境下也能秒开。
+
+## 7. 夜间免费时段自动切换：复用已有Nginx路径的无锁60s双动态池+提前3分钟防计费缓冲
+- **采用方案**：由于Mihomo（Clash Meta）原生路由规则不支持时间段匹配，而整包订阅刷新最短间隔为1小时，故在`campus`订阅中利用Nginx早已放行的两个路径（热更新无需改动`nginx.conf`）：
+  1. `night-cn-direct`（`GET /user/<token>/direct-rules?mode=night-cn`，`interval: 60`）：无锁只读SQLite，生效期内返回`GEOSITE,cn`+`GEOIP,CN`，其余时间返回`payload: []`；规则顺序置于`reject`广告拦截与内网IP之后、`QQ.exe`/`Weixin.exe`与`MATCH`之前。
+  2. `仅IPv6节点`（`GET /user/<token>/proxies?pool=auto`，`interval: 60` + `♻️ 自动选择`开启`lazy: false`）：移除客户端写死的`filter: ".*:.*"`，改由服务端无锁按时段下发——计费时段仅返回IPv6节点，免费生效期内返回该用户全部IPv4+IPv6节点自动择优。
+  3. **防偷跑缓冲**：服务端固定延后1分钟开启、提前3分钟切回纯IPv6免流（如`00:00–05:00`实际生效区间为`[00:01, 04:57)`），消除60秒轮询间隔与时钟偏差导致的05:00后偷跑计费流量风险。

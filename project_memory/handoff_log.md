@@ -1,12 +1,11 @@
 # 阶段进度与交接日志
 
-## 当前状态（最近更新：2026-12-07）
-- **项目阶段**：已完成全部核心功能、按用户 IP 分配与双协议网速上限、全栈 4 层上线前质检与修复，以及三级 QoS 流量分级（HTB + `prio 0/1/2` + `fq_codel`）与管理员专属面板分离（`sing-box.sh` 已升级至 `v2.0.0-panel (2026.12.07)`）。
+## 当前状态（最近更新：2026-12-13）
+- **项目阶段**：已完成全部核心功能、按用户IP分配与双协议网速上限、三级QoS流量分级与管理员专属面板分离，并新增**夜间校园网免费时段自动国内直连与外网双栈择优**功能（`sing-box.sh`已升级至`v2.1.0-panel (2026.12.13)`）。
 - **验证基线**：
-  - `python -m unittest discover -s . -p "test_*.py" -v`：**29/29 全部通过**（含 `sing-box.sh` 内嵌 Base64 字节级一致性校验）。
-  - `bash -n sing-box.sh`：exit 0；`admin-page.html` 内联 JS 经 `node --check` 语法检查通过。
-  - 临时端口 HTTP 端到端冒烟（`/admin` 含 `#admin-zone`/`#prio-filter`/`#qos-form`、管理员护栏 400/200、普通用户 `priority` 创建/修改、`PATCH /server-quota` QoS 开关与总带宽）全部通过。
-  - 实机 VPS（Ubuntu 20.04 / Python 3.8.2 / Nginx 独立配置）与 Clash Verge Rev 客户端实测通过。
+  - `python -m unittest discover -s . -p "test_*.py" -v`：**30/30全部通过**（含`sing-box.sh`内嵌Base64字节级一致性校验、夜间免费时段分钟级防计费缓冲、跨午夜窗口及动态接口测试）。
+  - Python3.8AST兼容性校验（`feature_version=(3, 8)`）通过；`admin-page.html`内联JS经`node --check`语法检查通过。
+  - 临时端口HTTP端到端测试（`/admin`含`#night-free-form`/`#night-free-badge`、`PATCH /admin/api/server-quota`校验与更新、`/user/<token>/direct-rules?mode=night-cn`及`/user/<token>/proxies?pool=auto`昼夜切换）全部通过。
 - **未决待办**：无阻塞项。
 
 ## 已验收功能清单
@@ -38,6 +37,10 @@
    - `validate_and_reload()` 在写接口返回 HTTP 200/201 后延迟 0.35s 异步执行 `systemctl reload sing-box`（服务优雅退出时 flush 待执行的 Timer），彻底消除经由 VPS 代理访问 `/admin` 时的连接中断与透明重放问题。
    - 创建/删除/重置/抽屉保存均具备 `state.busy` 防重入锁、`Esc`/取消按钮关闭锁、极简毛玻璃加载环 → 绿色对勾过渡动画，以及小屏弹窗滚动支持。
    - `sing-box.sh` 已修复健康状态误进卸载重装、独立 Nginx PID (`${WORK_DIR}/nginx.pid`)、`/admin` 180s 超时与 `location / { return 404; }`、`change_config` 作用域保护、`direct-whitelist` 及报错链接指向本仓库等 P0/P1/P2 问题。
+8. **夜间校园网免费时段自动直连与外网双栈择优**
+   - 「账单与设置」全局开关（默认关闭，默认时段`00:00–05:00`UTC+8，支持自定义与跨午夜时段），对所有`campus`校园免流用户统一生效。
+   - 复用Nginx已放行的`/user/<token>/direct-rules?mode=night-cn`与`/user/<token>/proxies?pool=auto`（均走SQLite只读无锁连接，60秒客户端轮询），无需修改存量VPS的`nginx.conf`即可热更新。
+   - 内置延后1分钟开启、提前3分钟切回纯IPv6免流的安全缓冲（如`00:00–05:00`实际生效为`00:01–04:57`），并将`RULE-SET,night-cn-direct,DIRECT`置于`reject`之后、`QQ.exe`/`Weixin.exe`之前，兼顾夜间QQ/微信国内直连满速与白天`💬 QQ/微信分流`分组控制。
 
 ## 后续修 Bug 常用命令速查
 

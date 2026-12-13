@@ -67,6 +67,15 @@ AUTO_DISABLE_META_KEY = "auto_disable_over_quota"
 QOS_ENABLED_META_KEY = "qos_enabled"
 QOS_TOTAL_MBPS_META_KEY = "qos_total_mbps"
 QOS_PROFILE_META_KEY = "qos_profile"
+NIGHT_FREE_ENABLED_META_KEY = "night_free_enabled"
+NIGHT_FREE_START_META_KEY = "night_free_start"
+NIGHT_FREE_END_META_KEY = "night_free_end"
+DEFAULT_NIGHT_FREE_START = "00:00"
+DEFAULT_NIGHT_FREE_END = "05:00"
+NIGHT_FREE_START_DELAY_MIN = 1
+NIGHT_FREE_END_LEAD_MIN = 3
+MIN_NIGHT_FREE_DURATION_MIN = 10
+TIME_HHMM_RE = re.compile(r"^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$")
 DEFAULT_BILLING_RESET_DAY = 1
 DEFAULT_QOS_TOTAL_MBPS = 500
 MIN_QOS_TOTAL_MBPS = 10
@@ -361,6 +370,18 @@ def connect() -> sqlite3.Connection:
     conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
         (QOS_PROFILE_META_KEY, DEFAULT_QOS_PROFILE),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (NIGHT_FREE_ENABLED_META_KEY, "0"),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (NIGHT_FREE_START_META_KEY, DEFAULT_NIGHT_FREE_START),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (NIGHT_FREE_END_META_KEY, DEFAULT_NIGHT_FREE_END),
     )
     conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
@@ -844,6 +865,119 @@ def set_qos_profile(conn: sqlite3.Connection, profile: str) -> None:
     conn.commit()
 
 
+def parse_night_free_time(value: object, label: str = "时间") -> str:
+    if not isinstance(value, str):
+        raise ManagerError(f"{label}格式无效，请使用HH:MM（如00:00）。")
+    cleaned = value.strip()
+    if not TIME_HHMM_RE.fullmatch(cleaned):
+        raise ManagerError(f"{label}格式无效，请使用24小时制HH:MM（00:00–23:59）。")
+    if cleaned == "24:00":
+        return "00:00"
+    return cleaned
+
+
+def _hhmm_to_minutes(hhmm: str) -> int:
+    hour_str, minute_str = hhmm.split(":", 1)
+    return int(hour_str) * 60 + int(minute_str)
+
+
+def _minutes_to_hhmm(minutes: int) -> str:
+    norm = minutes % 1440
+    return f"{norm // 60:02d}:{norm % 60:02d}"
+
+
+def validate_night_free_window(start_raw: object, end_raw: object) -> tuple[str, str]:
+    start_hhmm = parse_night_free_time(start_raw, "免费时段开始时间")
+    end_hhmm = parse_night_free_time(end_raw, "免费时段结束时间")
+    start_min = _hhmm_to_minutes(start_hhmm)
+    end_min = _hhmm_to_minutes(end_hhmm)
+    if start_min == end_min:
+        raise ManagerError("免费时段开始时间与结束时间不能相同。")
+    duration = (end_min - start_min) % 1440
+    if duration < MIN_NIGHT_FREE_DURATION_MIN or duration > 1440 - MIN_NIGHT_FREE_DURATION_MIN:
+        raise ManagerError("免费时段总时长需在10分钟至23小时50分钟之间。")
+    return start_hhmm, end_hhmm
+
+
+def night_free_enabled(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (NIGHT_FREE_ENABLED_META_KEY,)
+    ).fetchone()
+    return row is not None and row["value"] == "1"
+
+
+def set_night_free_enabled(conn: sqlite3.Connection, enabled: bool) -> None:
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (NIGHT_FREE_ENABLED_META_KEY, "1" if enabled else "0"),
+    )
+    conn.commit()
+
+
+def night_free_window(conn: sqlite3.Connection) -> tuple[str, str]:
+    s_row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (NIGHT_FREE_START_META_KEY,)
+    ).fetchone()
+    e_row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (NIGHT_FREE_END_META_KEY,)
+    ).fetchone()
+    raw_start = s_row["value"] if s_row is not None else DEFAULT_NIGHT_FREE_START
+    raw_end = e_row["value"] if e_row is not None else DEFAULT_NIGHT_FREE_END
+    try:
+        return validate_night_free_window(raw_start, raw_end)
+    except ManagerError:
+        return DEFAULT_NIGHT_FREE_START, DEFAULT_NIGHT_FREE_END
+
+
+def set_night_free_window(conn: sqlite3.Connection, start_raw: object, end_raw: object) -> tuple[str, str]:
+    start_hhmm, end_hhmm = validate_night_free_window(start_raw, end_raw)
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (NIGHT_FREE_START_META_KEY, start_hhmm),
+    )
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (NIGHT_FREE_END_META_KEY, end_hhmm),
+    )
+    conn.commit()
+    return start_hhmm, end_hhmm
+
+
+def night_free_status(
+    conn: sqlite3.Connection, *, now: dt.datetime | None = None
+) -> dict[str, object]:
+    enabled = night_free_enabled(conn)
+    start_hhmm, end_hhmm = night_free_window(conn)
+    start_min = _hhmm_to_minutes(start_hhmm)
+    end_min = _hhmm_to_minutes(end_hhmm)
+    eff_start_min = (start_min + NIGHT_FREE_START_DELAY_MIN) % 1440
+    eff_end_min = (end_min - NIGHT_FREE_END_LEAD_MIN) % 1440
+    eff_duration = (eff_end_min - eff_start_min) % 1440
+    current = now.astimezone(TZ_CN) if now is not None else now_cn()
+    cur_min = current.hour * 60 + current.minute
+    in_window = ((cur_min - eff_start_min) % 1440) < eff_duration
+    return {
+        "enabled": enabled,
+        "start_time": start_hhmm,
+        "end_time": end_hhmm,
+        "effective_start": _minutes_to_hhmm(eff_start_min),
+        "effective_end": _minutes_to_hhmm(eff_end_min),
+        "start_delay_minutes": NIGHT_FREE_START_DELAY_MIN,
+        "end_lead_minutes": NIGHT_FREE_END_LEAD_MIN,
+        "in_window_now": in_window,
+        "active_now": bool(enabled and in_window),
+    }
+
+
+def is_night_free_active_now(
+    conn: sqlite3.Connection, *, now: dt.datetime | None = None
+) -> bool:
+    return bool(night_free_status(conn, now=now)["active_now"])
+
+
 def normalize_direct_domain(raw: object) -> str:
     """Extract and normalize an eTLD+1 root domain from a URL, rule line, or host."""
     if not isinstance(raw, str):
@@ -1237,6 +1371,40 @@ def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) ->
     return "payload:\n" + "\n".join(f"  - DOMAIN-SUFFIX,{d}" for d in domains) + "\n"
 
 
+def render_user_night_cn_rules_yaml(
+    conn: sqlite3.Connection, row: sqlite3.Row, *, now: dt.datetime | None = None
+) -> str:
+    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
+    if sub_mode == "campus" and is_night_free_active_now(conn, now=now):
+        return "payload:\n  - GEOSITE,cn\n  - GEOIP,CN\n"
+    return "payload: []\n"
+
+
+def render_user_auto_pool_proxies_yaml(
+    conn: sqlite3.Connection, row: sqlite3.Row, *, now: dt.datetime | None = None
+) -> str:
+    proxies_file = USERS_DIR / row["token"] / "proxies"
+    if proxies_file.is_file():
+        raw_lines = [
+            line
+            for line in proxies_file.read_text(encoding="utf-8").splitlines()
+            if line.lstrip().startswith("- ")
+        ]
+    else:
+        raw_lines = user_proxy_lines(row, all_users(conn))
+    if not raw_lines:
+        return "proxies: []\n"
+    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
+    if sub_mode == "campus" and is_night_free_active_now(conn, now=now):
+        chosen = raw_lines
+    else:
+        v6_lines = [
+            line for line in raw_lines if ":" in (extract_proxy_server_ip(line) or "")
+        ]
+        chosen = v6_lines if v6_lines else raw_lines
+    return "proxies:\n" + "\n".join(chosen) + "\n"
+
+
 def server_monthly_quota(conn: sqlite3.Connection) -> int:
     row = conn.execute("SELECT value FROM meta WHERE key=?", (SERVER_QUOTA_META_KEY,)).fetchone()
     try:
@@ -1610,8 +1778,105 @@ def add_usage_proxy_group(
     return updated
 
 
-def apply_campus_mode(config: str) -> str:
-    """Idempotently inject QQ/WeChat split group and top process rules for campus mode."""
+def apply_campus_mode(
+    config: str,
+    provider_url: str | None = None,
+    direct_rules_url: str | None = None,
+) -> str:
+    """Idempotently configure campus mode: QQ/WeChat split, dynamic auto-pool & night-free direct rules."""
+    if not provider_url:
+        url_match = re.search(r"(?m)^\s*url:\s*(\S+/user/[a-f0-9]{64}/proxies)(?:\?\S+)?\s*$", config)
+        if url_match:
+            provider_url = url_match.group(1)
+    if not direct_rules_url and provider_url and provider_url.endswith("/proxies"):
+        direct_rules_url = provider_url[:-len("/proxies")] + "/direct-rules"
+
+    if provider_url:
+        auto_pool_url = f"{provider_url}?pool=auto"
+
+        def _rewrite_v6_provider(match: re.Match) -> str:
+            header = match.group(1)
+            body = match.group(2)
+            body = re.sub(
+                r"(?m)^([ \t]{4}url:[ \t]*)\S+[ \t]*$",
+                lambda m: f"{m.group(1)}{auto_pool_url}",
+                body,
+            )
+            body = re.sub(r"(?m)^([ \t]{4}interval:)[ \t]*\d+[ \t]*$", r"\1 60", body)
+            body = re.sub(r"(?m)^[ \t]{4}#[^\n]*过滤发生在加后缀之前[^\n]*\n", "", body)
+            body = re.sub(r"(?m)^[ \t]{4}filter:[ \t]*[^\n]*\n", "", body)
+            body = re.sub(
+                r'(?m)^([ \t]{6}additional-suffix:[ \t]*)" \|v6"[ \t]*$',
+                r'\1" |auto"',
+                body,
+            )
+            return header + body
+
+        config = re.sub(
+            r"(?m)^([ \t]{2}仅IPv6节点:[ \t]*\n)((?:[ \t]{4,}[^\n]*\n)*)",
+            _rewrite_v6_provider,
+            config,
+            count=1,
+        )
+
+    config = re.sub(
+        r"(?m)^[ \t]{2}night-cn-direct:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    if direct_rules_url:
+        night_provider_block = (
+            "  night-cn-direct:\n"
+            "    type: http\n"
+            "    behavior: classical\n"
+            "    format: yaml\n"
+            f"    url: {yaml_quote(direct_rules_url + '?mode=night-cn')}\n"
+            "    path: ./ruleset/night-cn-direct.yaml\n"
+            "    interval: 60\n"
+        )
+        if re.search(r"(?m)^rule-providers:[ \t]*$", config):
+            def _append_night_provider(match: re.Match) -> str:
+                section = match.group(1)
+                stripped = section.rstrip("\n")
+                trailing_newlines = section[len(stripped):] or "\n"
+                return f"{stripped}\n{night_provider_block.rstrip()}{trailing_newlines}"
+
+            config, count = re.subn(
+                r"(?ms)(^rule-providers:[ \t]*\n.*?)(?=^[A-Za-z0-9_-]+:[ \t]*(?:\n|$))",
+                _append_night_provider,
+                config,
+                count=1,
+            )
+            if count == 0:
+                config = config.rstrip("\n") + "\n" + night_provider_block
+        else:
+            config, _ = re.subn(
+                r"(?m)^proxies:[ \t]*$",
+                f"rule-providers:\n{night_provider_block}proxies:",
+                config,
+                count=1,
+            )
+
+    def _ensure_auto_select_eager(match: re.Match) -> str:
+        block = match.group(0)
+        if re.search(r"(?m)^[ \t]{4}lazy:[ \t]*", block):
+            return block
+        if re.search(r"(?m)^[ \t]{4}use:[ \t]*", block):
+            return re.sub(
+                r"(?m)^([ \t]{4}use:[ \t]*)",
+                r"    lazy: false\n\1",
+                block,
+                count=1,
+            )
+        return block
+
+    config = re.sub(
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?♻️ 自动选择['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        _ensure_auto_select_eager,
+        config,
+        count=1,
+    )
+
     if not re.search(r"(?m)^\s*-\s*name:\s*['\"]?💬 QQ/微信分流['\"]?\s*$", config):
         qq_group = (
             "  - name: 💬 QQ/微信分流\n"
@@ -1624,16 +1889,39 @@ def apply_campus_mode(config: str) -> str:
             config,
             count=1,
         )
-    prepend_rules: list[str] = []
-    if "PROCESS-NAME,QQ.exe,💬 QQ/微信分流" not in config:
-        prepend_rules.append("  - PROCESS-NAME,QQ.exe,💬 QQ/微信分流")
-    if "PROCESS-NAME,Weixin.exe,💬 QQ/微信分流" not in config:
-        prepend_rules.append("  - PROCESS-NAME,Weixin.exe,💬 QQ/微信分流")
-    if prepend_rules:
-        block = "\n".join(prepend_rules)
+
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*RULE-SET,night-cn-direct,DIRECT[ \t]*\n?",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*PROCESS-NAME,QQ\.exe,💬 QQ/微信分流[ \t]*\n?",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*PROCESS-NAME,Weixin\.exe,💬 QQ/微信分流[ \t]*\n?",
+        "",
+        config,
+    )
+    tail_rules: list[str] = []
+    if direct_rules_url or "night-cn-direct:" in config:
+        tail_rules.append("  - RULE-SET,night-cn-direct,DIRECT")
+    tail_rules.append("  - PROCESS-NAME,QQ.exe,💬 QQ/微信分流")
+    tail_rules.append("  - PROCESS-NAME,Weixin.exe,💬 QQ/微信分流")
+    tail_block = "\n".join(tail_rules)
+    if re.search(r"(?m)^[ \t]*-[ \t]*MATCH,", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*MATCH,)",
+            lambda m: f"{tail_block}\n{m.group(1)}",
+            config,
+            count=1,
+        )
+    else:
         config, _ = re.subn(
             r"(?m)^rules:[ \t]*$",
-            f"rules:\n{block}",
+            f"rules:\n{tail_block}",
             config,
             count=1,
         )
@@ -1642,9 +1930,14 @@ def apply_campus_mode(config: str) -> str:
 
 def apply_normal_mode(config: str) -> str:
     """Render dynamic normal split-routing config with simplified 4-group layout."""
-    # Remove unused IPv6-only proxy provider in normal mode.
+    # Remove unused IPv6-only proxy provider and campus night-cn-direct provider in normal mode.
     config = re.sub(
         r"(?m)^[ \t]{2}仅IPv6节点:[ \t]*\n(?:(?:[ \t]{4,}.*|[ \t]*)\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]{2}night-cn-direct:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
         "",
         config,
     )
@@ -1730,13 +2023,6 @@ def inline_direct_rules(config: str, domains: list[str]) -> str:
             config,
             count=1,
         )
-    elif re.search(r"(?m)^\s*-\s*PROCESS-NAME,Weixin\.exe,💬 QQ/微信分流\s*$", config):
-        config = re.sub(
-            r"(?m)^(\s*-\s*PROCESS-NAME,Weixin\.exe,💬 QQ/微信分流[ \t]*)$",
-            lambda match: f"{match.group(1)}\n{block}",
-            config,
-            count=1,
-        )
     else:
         config, _ = re.subn(
             r"(?m)^rules:[ \t]*$",
@@ -1770,8 +2056,9 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
         user_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(user_dir, 0o700)
         provider_url = f"{base_url}/user/{row['token']}/proxies"
+        direct_rules_url = f"{base_url}/user/{row['token']}/direct-rules"
         config = re.sub(
-            r"(?m)^(\s*url:\s*)\S+/proxies\s*$",
+            r"(?m)^(\s*url:\s*)\S+/proxies(?:\?pool=auto)?\s*$",
             lambda match: f"{match.group(1)}{provider_url}",
             template,
         )
@@ -1780,7 +2067,11 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
         if sub_mode == "normal":
             config = apply_normal_mode(config)
         else:
-            config = apply_campus_mode(config)
+            config = apply_campus_mode(
+                config,
+                provider_url=provider_url,
+                direct_rules_url=direct_rules_url,
+            )
         direct_domains = user_effective_direct_domains(conn, row, direct_rules_cfg)
         config = inline_direct_rules(config, direct_domains)
         config = add_usage_proxy_group(config, row, everyone, monthly_quota)
@@ -3210,6 +3501,7 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         "qos_total_mbps": qos_total_mbps(conn),
         "qos_profile": qos_profile(conn),
         "qos_weights": qos_weights_for(qos_profile(conn)),
+        "night_free": night_free_status(conn),
         "totals": {
             "user_count": len(rows),
             "upload_bytes": total_up,
@@ -3402,6 +3694,18 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         token, resource = self._route()
+        query_params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        if (
+            self.command == "GET"
+            and resource == "proxies"
+            and (query_params.get("pool") or [""])[0] == "auto"
+        ):
+            with contextlib.closing(connect_readonly()) as conn:
+                row = self._authenticate_subscription(conn, token)
+                yaml_body = render_user_auto_pool_proxies_yaml(conn, row).encode("utf-8")
+            self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
+            return
+
         if self.command == "GET" and resource in {"clash-campus-free", "proxies"}:
             with process_lock():
                 with contextlib.closing(connect()) as conn:
@@ -3430,9 +3734,13 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if self.command == "GET" and resource == "direct-rules":
+            mode_param = (query_params.get("mode") or [""])[0]
             with contextlib.closing(connect_readonly()) as conn:
                 row = self._authenticate_subscription(conn, token)
-                yaml_body = render_user_direct_rules_yaml(conn, row).encode("utf-8")
+                if mode_param == "night-cn":
+                    yaml_body = render_user_night_cn_rules_yaml(conn, row).encode("utf-8")
+                else:
+                    yaml_body = render_user_direct_rules_yaml(conn, row).encode("utf-8")
             self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
             return
 
@@ -3591,8 +3899,21 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             has_qos_enabled = "qos_enabled" in data
             has_qos_total = "qos_total_mbps" in data
             has_qos_profile = "qos_profile" in data
-            if not (has_quota or has_reset_day or has_auto_disable or has_qos_enabled or has_qos_total or has_qos_profile):
-                raise WebRequestError(400, "请至少提供一个有效的服务器配额、账单或 QoS 设置字段。")
+            has_night_enabled = "night_free_enabled" in data
+            has_night_start = "night_free_start" in data
+            has_night_end = "night_free_end" in data
+            if not (
+                has_quota
+                or has_reset_day
+                or has_auto_disable
+                or has_qos_enabled
+                or has_qos_total
+                or has_qos_profile
+                or has_night_enabled
+                or has_night_start
+                or has_night_end
+            ):
+                raise WebRequestError(400, "请至少提供一个有效的服务器配额、账单、QoS或夜间免费时段设置字段。")
             quota_bytes: int | None = None
             if has_quota:
                 quota_tb = data.get("quota_tb")
@@ -3620,7 +3941,18 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             new_qos_profile: str | None = None
             if has_qos_profile:
                 new_qos_profile = parse_qos_profile(data.get("qos_profile"))
+            new_night_enabled: bool | None = None
+            if has_night_enabled:
+                raw_night = data.get("night_free_enabled")
+                if not isinstance(raw_night, bool):
+                    raise WebRequestError(400, "night_free_enabled 必须是布尔值。")
+                new_night_enabled = raw_night
             with self._admin_connection() as (conn, _admin):
+                if has_night_start or has_night_end:
+                    cur_start, cur_end = night_free_window(conn)
+                    req_start = data.get("night_free_start") if has_night_start else cur_start
+                    req_end = data.get("night_free_end") if has_night_end else cur_end
+                    validate_night_free_window(req_start, req_end)
                 if quota_bytes is not None:
                     set_server_monthly_quota(conn, quota_bytes)
                 if reset_day is not None:
@@ -3633,15 +3965,25 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     set_qos_total_mbps(conn, new_qos_total)
                 if new_qos_profile is not None:
                     set_qos_profile(conn, new_qos_profile)
+                if has_night_start or has_night_end:
+                    set_night_free_window(conn, req_start, req_end)
+                if new_night_enabled is not None:
+                    set_night_free_enabled(conn, new_night_enabled)
                 ran_runtime = False
+                needs_sub_render = (
+                    quota_bytes is not None
+                    or new_night_enabled is not None
+                    or has_night_start
+                    or has_night_end
+                )
                 if auto_disable is True:
                     policy_changed, removed_ports = enforce_user_policies(conn)
                     if policy_changed:
                         apply_runtime(conn, removed_ports=removed_ports or None)
                         ran_runtime = True
-                    elif quota_bytes is not None:
+                    elif needs_sub_render and all_users(conn):
                         render_subscriptions(conn)
-                elif quota_bytes is not None:
+                elif needs_sub_render and all_users(conn):
                     render_subscriptions(conn)
                 if (new_qos_enabled is not None or new_qos_total is not None or new_qos_profile is not None) and not ran_runtime:
                     sync_qos_and_tc_limits(conn)
