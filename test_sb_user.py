@@ -688,6 +688,30 @@ rules:
                     response.headers["Subscription-Userinfo"],
                     f"upload=0; download=0; total={5 * sb_user.TIB}",
                 )
+                shared_yaml = response.read().decode("utf-8")
+                self.assertIn("📊 用户 shared 已用0.00 GB", shared_yaml)
+                self.assertNotIn("月流量总计", shared_yaml)
+                self.assertNotIn("管理员 admin", shared_yaml)
+                self.assertNotIn("用户 alice", shared_yaml)
+                self.assertEqual(shared_yaml.count("    type: direct"), 1)
+
+            # Verify non-admin unlimited user in normal mode also sees only own usage in YAML & header
+            with contextlib.closing(sb_user.connect()) as conn:
+                conn.execute("UPDATE users SET upload_bytes=?, download_bytes=? WHERE username='admin'", (20 * sb_user.GIB, 80 * sb_user.GIB))
+                conn.execute("UPDATE users SET upload_bytes=?, download_bytes=?, sub_mode='normal' WHERE username='shared'", (1 * sb_user.GIB, 3 * sb_user.GIB))
+                conn.commit()
+                sb_user.render_subscriptions(conn)
+            with request(f"/user/{shared_token}/clash-campus-free") as response:
+                self.assertEqual(
+                    response.headers["Subscription-Userinfo"],
+                    f"upload={1 * sb_user.GIB}; download={3 * sb_user.GIB}; total={5 * sb_user.TIB}",
+                )
+                shared_normal_yaml = response.read().decode("utf-8")
+                self.assertIn("📊 用户 shared 已用4.00 GB", shared_normal_yaml)
+                self.assertNotIn("月流量总计", shared_normal_yaml)
+                self.assertNotIn("管理员 admin", shared_normal_yaml)
+                self.assertNotIn("用户 alice", shared_normal_yaml)
+                self.assertEqual(shared_normal_yaml.count("    type: direct"), 1)
 
             with self.assertRaises(urllib.error.HTTPError) as delete_admin:
                 request(f"{admin_base}/api/users/admin", "DELETE", None, write_headers)
