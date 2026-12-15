@@ -2558,7 +2558,7 @@ rules:
             admin = sb_user.get_user(conn, "admin")
             cfg_off = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
             self.assertNotIn("🆓 纯IPv6直连", cfg_off)
-            self.assertNotIn("🇨🇳 国内IPv6直连", cfg_off)
+            self.assertNotIn("6️⃣ 国内IPv6直连", cfg_off)
 
             # Turn on cn_ipv6 globally; disable zhihu.com; exclude cn_ipv6 for alice
             sb_user.save_direct_rules_config(conn, {
@@ -2586,21 +2586,21 @@ rules:
             # Admin (campus mode, cn_ipv6 checked): gets IPv6-only direct outbound, select group, and rules below night-cn-direct
             self.assertEqual(admin_cfg.count(f"name: {sb_user.yaml_quote('🆓 纯IPv6直连')}"), 1)
             self.assertIn("ip-version: ipv6", admin_cfg)
-            self.assertEqual(admin_cfg.count(f"name: {sb_user.yaml_quote('🇨🇳 国内IPv6直连')}"), 1)
-            self.assertEqual(admin_cfg.count("  - DOMAIN-SUFFIX,bilivideo.com,🇨🇳 国内IPv6直连"), 1)
-            self.assertEqual(admin_cfg.count("  - DOMAIN-SUFFIX,byr.pt,🇨🇳 国内IPv6直连"), 1)
-            self.assertEqual(admin_cfg.count("  - DOMAIN-SUFFIX,example-v6.cn,🇨🇳 国内IPv6直连"), 1)
+            self.assertEqual(admin_cfg.count(f"name: {sb_user.yaml_quote('6️⃣ 国内IPv6直连')}"), 1)
+            self.assertEqual(admin_cfg.count("  - DOMAIN-SUFFIX,bilivideo.com,6️⃣ 国内IPv6直连"), 1)
+            self.assertEqual(admin_cfg.count("  - DOMAIN-SUFFIX,byr.pt,6️⃣ 国内IPv6直连"), 1)
+            self.assertEqual(admin_cfg.count("  - DOMAIN-SUFFIX,example-v6.cn,6️⃣ 国内IPv6直连"), 1)
             self.assertNotIn("direct-whitelist", admin_cfg)
             self.assertIn("  - PROCESS-NAME,tailscaled.exe,DIRECT", admin_cfg)
             self.assertIn("  - IP-CIDR,202.118.0.0/19,DIRECT,no-resolve", admin_cfg)
-            self.assertNotIn("DOMAIN-SUFFIX,zhihu.com,🇨🇳 国内IPv6直连", admin_cfg)
+            self.assertNotIn("DOMAIN-SUFFIX,zhihu.com,6️⃣ 国内IPv6直连", admin_cfg)
             self.assertNotIn("DOMAIN-SUFFIX,bilivideo.com,DIRECT", admin_cfg)
             self.assertLess(
                 admin_cfg.index("RULE-SET,night-cn-direct,DIRECT"),
-                admin_cfg.index("DOMAIN-SUFFIX,bilivideo.com,🇨🇳 国内IPv6直连"),
+                admin_cfg.index("DOMAIN-SUFFIX,bilivideo.com,6️⃣ 国内IPv6直连"),
             )
             self.assertLess(
-                admin_cfg.index("DOMAIN-SUFFIX,bilivideo.com,🇨🇳 国内IPv6直连"),
+                admin_cfg.index("DOMAIN-SUFFIX,bilivideo.com,6️⃣ 国内IPv6直连"),
                 admin_cfg.index("  - MATCH,"),
             )
 
@@ -2610,9 +2610,9 @@ rules:
 
             # Alice (campus mode, cn_ipv6 unchecked) & Bob (normal/科学上网 mode): zero cn_ipv6 injection
             self.assertNotIn("🆓 纯IPv6直连", alice_cfg)
-            self.assertNotIn("🇨🇳 国内IPv6直连", alice_cfg)
+            self.assertNotIn("6️⃣ 国内IPv6直连", alice_cfg)
             self.assertNotIn("🆓 纯IPv6直连", bob_cfg)
-            self.assertNotIn("🇨🇳 国内IPv6直连", bob_cfg)
+            self.assertNotIn("6️⃣ 国内IPv6直连", bob_cfg)
 
             # Turn cn_ipv6 OFF again -> cleanly strips proxy, group, and rules
             sb_user.save_direct_rules_config(conn, {
@@ -2623,7 +2623,7 @@ rules:
             sb_user.render_subscriptions(conn)
             admin_cfg_off2 = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
             self.assertNotIn("🆓 纯IPv6直连", admin_cfg_off2)
-            self.assertNotIn("🇨🇳 国内IPv6直连", admin_cfg_off2)
+            self.assertNotIn("6️⃣ 国内IPv6直连", admin_cfg_off2)
 
 
 if __name__ == "__main__":

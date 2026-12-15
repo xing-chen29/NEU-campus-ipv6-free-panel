@@ -2333,19 +2333,19 @@ def inline_direct_rules(
 def inline_cn_ipv6_rules(config: str, domains: list[str]) -> str:
     """Idempotently inject or strip IPv6-only domestic direct outbound, group, and rules (campus mode)."""
     proxy_name = "🆓 纯IPv6直连"
-    group_name = "🇨🇳 国内IPv6直连"
+    group_name = "6️⃣ 国内IPv6直连"
     config = re.sub(
         r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🆓 纯IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
         "",
         config,
     )
     config = re.sub(
-        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🇨🇳 国内IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?(?:6️⃣|🇨🇳) 国内IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
         "",
         config,
     )
     config = re.sub(
-        r"(?m)^[ \t]*-[ \t]*DOMAIN-SUFFIX,[^,\s]+,🇨🇳 国内IPv6直连[ \t]*\n?",
+        r"(?m)^[ \t]*-[ \t]*DOMAIN-SUFFIX,[^,\s]+,(?:6️⃣|🇨🇳) 国内IPv6直连[ \t]*\n?",
         "",
         config,
     )

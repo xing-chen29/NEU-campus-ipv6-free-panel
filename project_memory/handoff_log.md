@@ -46,7 +46,7 @@
    - 「直连规则」新增第5组`IP直连`（`direct_ips`，默认全局关闭）：支持单IPv4/IPv6与CIDR网段、自动附加`no-resolve`、禁止`0.0.0.0/0`和`::/0`、跳过443/80网页测速、支持CSV/JSON导入导出，并提供「＋ 本机IPv6」一键快捷按钮放行VPS SSH与`/admin`后台。
 10. **`国内IPv6直连`分组（`cn_ipv6`）与彻底去`direct-whitelist`依赖**
     - 「直连规则」新增第6组`国内IPv6直连`（`cn_ipv6`，默认全局关闭），内置18条经教育网ECS（`202.118.1.1/24`）实测有AAAA记录的高稳站点（含`bilivideo.com`/`hdslb.com`/`zhihu.com`/`taobao.com`/`jd.com`/`163.com`/`byr.pt`等，刻意剔除`bilibili.com`、`baidu.com`等主域无AAAA站点）。
-    - 按需注入订阅：仅在`campus`校园免流模式且存在生效`cn_ipv6`域名时，注入强制纯IPv6直连出站`🆓 纯IPv6直连`（`type: direct`, `ip-version: ipv6`, `udp: true`，零校园网IPv4扣费风险）与`🇨🇳 国内IPv6直连`切换组（`['🆓 纯IPv6直连', '🆓 免流节点']`），规则位于`night-cn-direct`下方；`科学上网`模式绝不注入。
+    - 按需注入订阅：仅在`campus`校园免流模式且存在生效`cn_ipv6`域名时，注入强制纯IPv6直连出站`🆓 纯IPv6直连`（`type: direct`, `ip-version: ipv6`, `udp: true`，零校园网IPv4扣费风险）与`6️⃣ 国内IPv6直连`切换组（`['🆓 纯IPv6直连', '🆓 免流节点']`），规则位于`night-cn-direct`下方；`科学上网`模式绝不注入。
     - `POST /admin/api/direct-rules/check`支持`ipv6_only: true`（专门查`AF_INET6` AAAA+IPv6端口）；左侧「全局连通性 -> 全部检测」并发合并前4组双栈检测与`cn_ipv6`纯IPv6检测（共45站）。
     - 彻底移除对远程GitHub`rules/direct.yaml`（`direct-whitelist`）的依赖：`sb-user.py`与`sing-box.sh`自动剥离旧`direct-whitelist`，并将8条东大校园网IPv4段与`tailscaled.exe`幂等内置进`campus`订阅；`rules/direct.yaml`同步移除`QQ.exe`/`Weixin.exe`防旧客户端冲突。
 
