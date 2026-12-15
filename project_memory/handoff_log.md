@@ -5,7 +5,7 @@
 - **验证基线**：
   - `python -m unittest discover -s . -p "test_*.py"`：**32/32全部通过**（覆盖`direct_ips`校验与内联、`cn_ipv6`按需注入与模式隔离、内置8条东大校园网段与`tailscaled.exe`、移除`direct-whitelist`、非管理员用量隐私隔离、夜间免费时段缓冲与`sing-box.sh`内嵌Base64字节一致性）。
   - Python3.8AST兼容性校验（`feature_version=(3, 8)`）通过；`admin-page.html`内联JS经`node`语法检查通过。
-- **未决待办**：无阻塞项（后续如发新Release可更新`README.md`与`CHANGELOG.md`补充`国内IPv6直连`与去`direct-whitelist`说明）。
+- **未决待办**：`README.md`已完成重构并结合6张新版`SnowShot_2026-12-15_*.png`截图更新完毕（含新版总览、`国内IPv6直连`、安卓导入及开启`允许 Ipv6`、鸿蒙`hap-installer`签名安装、`TunBox`开启`允许明文 HTTP 订阅`与`IPv6 双栈`）；后续发新Release时可同步更新`CHANGELOG.md`并上传打包好的客户端安装包。
 
 ## 已验收功能清单
 1. **免密安全管理控制台（`/admin`）**
