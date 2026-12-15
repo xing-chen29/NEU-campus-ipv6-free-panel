@@ -3774,11 +3774,11 @@
           const isV6 = String(entry.domain || '').includes(':');
           const tagHtml = isIpGroup
             ? `<span class="ip-fam${isV6 ? ' v6' : ''}" style="margin-left:5px">${isV6 ? 'IPv6' : 'IPv4'}</span>`
-            : '<span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>';
+            : (isCnV6Group
+              ? '<span class="ip-fam v6" style="margin-left:5px">IPv6</span><span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>'
+              : '<span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>');
           const checkHtml = isIpGroup ? '' : renderDomainCheckBadge(entry.domain);
-          const ruleDisp = isCnV6Group
-            ? `DOMAIN-SUFFIX,${entry.domain},🇨🇳 国内IPv6直连`
-            : formatDirectRuleDisplay(activeCat, entry.domain);
+          const ruleDisp = formatDirectRuleDisplay(activeCat, entry.domain);
           return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
             <div style="min-width:0">
               <div class="site-name">${escapeHtml(entry.label || entry.domain)}${tagHtml}</div>
@@ -3794,13 +3794,11 @@
 
         const presetCards = info.domains.map(item => {
           const isOn = !disabledSet.has(item.domain);
-          const ruleDisp = isCnV6Group
-            ? `DOMAIN-SUFFIX,${item.domain},🇨🇳 国内IPv6直连`
-            : `DOMAIN-SUFFIX,${item.domain}`;
+          const v6Badge = isCnV6Group ? '<span class="ip-fam v6" style="margin-left:5px">IPv6</span>' : '';
           return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
             <div style="min-width:0">
-              <div class="site-name">${escapeHtml(item.label || item.domain)}</div>
-              <div class="site-domain">${escapeHtml(ruleDisp)}</div>
+              <div class="site-name">${escapeHtml(item.label || item.domain)}${v6Badge}</div>
+              <div class="site-domain">DOMAIN-SUFFIX,${escapeHtml(item.domain)}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
               ${renderDomainCheckBadge(item.domain)}

@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -215,6 +216,16 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
         ],
     },
 }
+CN_IPV6_PROBE_HOSTS: dict[str, str] = {
+    "bilivideo.com": "upos-sz-mirrorcos.bilivideo.com",
+    "hdslb.com": "i0.hdslb.com",
+    "zhimg.com": "pic1.zhimg.com",
+    "alicdn.com": "img.alicdn.com",
+    "360buyimg.com": "img10.360buyimg.com",
+    "sinaimg.cn": "wx1.sinaimg.cn",
+    "126.net": "p1.music.126.net",
+}
+CN_IPV6_DOH_ECS = "202.118.1.1/24"
 NEU_CAMPUS_BUILTIN_RULES: tuple[str, ...] = (
     "PROCESS-NAME,tailscaled.exe,DIRECT",
     "IP-CIDR,202.118.0.0/19,DIRECT,no-resolve",
@@ -1306,6 +1317,33 @@ def _probe_host_tcp_tls(
     return False, None, last_err
 
 
+def _probe_cn_ipv6_doh(host: str, timeout: float = 3.0) -> tuple[bool, int | None, str]:
+    """Query AliDNS DoH with CERNET ECS to check real China/campus AAAA availability."""
+    url = (
+        f"https://dns.alidns.com/resolve?name={urllib.parse.quote(host)}"
+        f"&type=28&edns_client_subnet={urllib.parse.quote(CN_IPV6_DOH_ECS)}"
+    )
+    t0 = time.monotonic()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "sb-user/1.1"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+        answers = data.get("Answer") if isinstance(data, dict) else None
+        v6_ips = [
+            str(a.get("data", "")).strip()
+            for a in (answers or [])
+            if isinstance(a, dict)
+            and a.get("type") == 28
+            and _is_public_ip(str(a.get("data", "")).strip())
+        ]
+        if v6_ips:
+            return True, elapsed_ms, f"教育网IPv6可用 ({v6_ips[0]})"
+        return False, None, "教育网无IPv6(AAAA)记录"
+    except Exception:
+        return _probe_host_tcp_tls(host, timeout=timeout, ipv6_only=True)
+
+
 def check_direct_domain(
     domain: str, timeout: float = 2.5, *, ipv6_only: bool = False
 ) -> dict[str, object]:
@@ -1318,27 +1356,48 @@ def check_direct_domain(
             "status": "suffix",
             "message": "公共后缀规则",
         }
-    probe_kwargs = {"ipv6_only": True} if ipv6_only else {}
-    ok, latency_ms, err = _probe_host_tcp_tls(normalized, timeout=timeout, **probe_kwargs)
+    if ipv6_only:
+        probe_host = CN_IPV6_PROBE_HOSTS.get(normalized)
+        candidates = [probe_host] if probe_host else [normalized]
+        if not probe_host and not normalized.startswith("www."):
+            candidates.append(f"www.{normalized}")
+        last_err = "教育网无IPv6(AAAA)记录"
+        for cand in candidates:
+            ok_v6, lat_v6, msg_v6 = _probe_cn_ipv6_doh(cand, timeout=max(timeout, 3.0))
+            if ok_v6:
+                return {
+                    "domain": normalized,
+                    "ok": True,
+                    "latency_ms": lat_v6,
+                    "status": "ok",
+                    "message": msg_v6,
+                }
+            last_err = msg_v6 or last_err
+        return {
+            "domain": normalized,
+            "ok": False,
+            "latency_ms": None,
+            "status": "fail",
+            "message": last_err,
+        }
+    ok, latency_ms, err = _probe_host_tcp_tls(normalized, timeout=timeout)
     if ok:
         return {
             "domain": normalized,
             "ok": True,
             "latency_ms": latency_ms,
             "status": "ok",
-            "message": "IPv6连通" if ipv6_only else "",
+            "message": "",
         }
     if not normalized.startswith("www."):
-        ok2, latency2, err2 = _probe_host_tcp_tls(
-            f"www.{normalized}", timeout=timeout, **probe_kwargs
-        )
+        ok2, latency2, err2 = _probe_host_tcp_tls(f"www.{normalized}", timeout=timeout)
         if ok2:
             return {
                 "domain": normalized,
                 "ok": True,
                 "latency_ms": latency2,
                 "status": "ok",
-                "message": "IPv6连通" if ipv6_only else "",
+                "message": "",
             }
         err = err2 or err
     return {
@@ -1346,7 +1405,7 @@ def check_direct_domain(
         "ok": False,
         "latency_ms": None,
         "status": "fail",
-        "message": err or ("IPv6无法连接" if ipv6_only else "无法连接"),
+        "message": err or "无法连接",
     }
 
 
