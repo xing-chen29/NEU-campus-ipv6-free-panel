@@ -467,9 +467,36 @@
     .switch.on::after { transform: translateX(16px); }
 
     /* Form Fields */
-    .field { display: flex; flex-direction: column; gap: 5px; }
-    .field label { font-size: 12px; font-weight: 600; color: var(--muted); }
-    .help { font-size: 11px; color: var(--muted); line-height: 1.45; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 13px; font-weight: 600; color: var(--text); }
+    .help { font-size: 11px; color: var(--muted); opacity: .75; line-height: 1.5; }
+    .help-list {
+      margin: 2px 0 0; padding: 0; list-style: none;
+      display: flex; flex-direction: column; gap: 3px;
+      font-size: 11px; color: var(--muted); opacity: .75; line-height: 1.5;
+    }
+    .help-list li { position: relative; padding-left: 11px; }
+    .help-list li::before {
+      content: ""; position: absolute; left: 2px; top: 0.68em;
+      width: 3px; height: 3px; border-radius: 50%;
+      background: currentColor; opacity: .55;
+    }
+    .form-section {
+      display: flex; flex-direction: column; gap: 14px;
+      padding: 15px 16px; border-radius: 13px;
+      background: var(--surface-2); border: 1px solid var(--line);
+    }
+    .form-section-title {
+      font-size: 14.5px; font-weight: 700; color: var(--text);
+      letter-spacing: 0.01em; padding-bottom: 9px;
+      border-bottom: 1px solid var(--line); margin-bottom: 2px;
+    }
+    .form-section .preset-chip { background: var(--bg); }
+    .form-section .ip-pick-list { background: var(--bg); }
+    .drawer-form.is-admin .form-section {
+      padding: 0; background: transparent; border: 0; border-radius: 0;
+    }
+    .drawer-form.is-admin .form-section-title { display: none; }
 
     /* Right Slide-over Drawer */
     .drawer-mask {
@@ -478,7 +505,7 @@
     }
     .drawer-mask.open { opacity: 1; pointer-events: auto; }
     .drawer {
-      position: fixed; top: 12px; right: 12px; bottom: 12px; width: 400px; max-width: calc(100vw - 24px);
+      position: fixed; top: 12px; right: 12px; bottom: 12px; width: 430px; max-width: calc(100vw - 24px);
       z-index: 50; background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
       box-shadow: var(--shadow-lg); padding: 22px;
       transform: translateX(110%); transition: transform .22s cubic-bezier(.16,1,.3,1);
@@ -498,7 +525,7 @@
 
     /* Dialogs */
     dialog {
-      width: min(440px, calc(100% - 28px)); max-height: calc(100vh - 28px); padding: 0;
+      width: min(480px, calc(100% - 28px)); max-height: calc(100vh - 28px); padding: 0;
       border: 1px solid var(--line); border-radius: 18px;
       background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg);
       position: fixed; overflow: hidden;
@@ -890,7 +917,7 @@
         <div class="sec-actions">
           <div class="seg" id="prio-filter" role="group" aria-label="按优先级筛选用户">
             <button type="button" class="active" data-prio="all">全部</button>
-            <button type="button" data-prio="vip">⚡ 高级</button>
+            <button type="button" data-prio="vip">高级 ⚡</button>
             <button type="button" data-prio="standard">普通</button>
           </div>
           <div class="seg" role="group" aria-label="用户列表视图切换">
@@ -995,7 +1022,7 @@
               <h2>夜间校园网免费时段直连</h2>
               <span class="badge" id="night-free-badge">已关闭</span>
             </div>
-            <div class="v-sub">对所有「校园免流」订阅统一生效（北京时间UTC+8）；「常规分流」用户全天国内直连不受影响</div>
+            <div class="v-sub">对所有「校园免流」订阅统一生效（北京时间UTC+8）；「科学上网」用户全天国内直连不受影响</div>
           </div>
 
           <div class="switch-row">
@@ -1108,68 +1135,102 @@
         👑 管理员享有最高网络优先级（prio 0），不受网速上限、IP 分配、配额与到期限制。
       </div>
 
-      <div class="field">
-        <label for="d-note">备注（最多 64 字）</label>
-        <input class="input" id="d-note" maxlength="64" placeholder="例如：舍友小李">
-      </div>
-
-      <div class="field" id="d-quota-field">
-        <label for="d-quota">流量限额（GB，0 表示不限量）</label>
-        <input class="input" id="d-quota" type="number" min="0" step="0.1" inputmode="decimal" required>
-        <div class="help">修改额度不会清除已用流量；调高额度后因超额停用的用户将自动恢复。</div>
-      </div>
-
-      <div class="field">
-        <label for="d-mode">订阅模式（同一链接，刷新订阅即生效）</label>
-        <select class="input" id="d-mode">
-          <option value="campus">校园免流（优先 IPv6 + QQ/微信分流）</option>
-          <option value="normal">常规分流（全节点 + 国内直连/国外代理）</option>
-        </select>
-      </div>
-
-      <div class="field" id="d-priority-field">
-        <label for="d-priority">流量优先级</label>
-        <select class="input" id="d-priority">
-          <option value="standard">普通用户（闲时无限制，高峰按权重让路）</option>
-          <option value="vip">⚡ 高级用户（闲时无限制，高峰优先保障）</option>
-        </select>
-      </div>
-
-      <div class="field" id="d-exp-field">
-        <label for="d-exp">到期日期（北京时间 UTC+8，含当天）</label>
-        <div class="input-row">
-          <input class="input date-trigger" id="d-exp" type="text" readonly placeholder="永不过期（点击选择日期）" autocomplete="off">
-          <button class="btn sm" type="button" id="d-exp-clear">清除</button>
+      <div class="form-section" id="d-sec-basic">
+        <div class="form-section-title">基础信息</div>
+        <div class="field">
+          <label for="d-note">备注</label>
+          <input class="input" id="d-note" maxlength="64" placeholder="例如：舍友小李">
+          <ul class="help-list">
+            <li>最多64字，展示在用户卡片顶部</li>
+          </ul>
         </div>
-        <div class="help">留空表示永不过期；延长到期日后因到期停用的用户将自动恢复。</div>
+
+        <div class="field">
+          <label for="d-mode">订阅模式</label>
+          <select class="input" id="d-mode">
+            <option value="campus">校园免流</option>
+            <option value="normal">科学上网</option>
+          </select>
+          <ul class="help-list">
+            <li>校园免流：优先IPv6免流节点，内置QQ/微信分流</li>
+            <li>科学上网：全节点测速择优，国内直连、国外代理</li>
+            <li>两者共用同一订阅链接，切换后刷新订阅即生效</li>
+          </ul>
+        </div>
       </div>
 
-      <div class="field" id="d-speed-field">
-        <label>网速上限（Mbps，0 表示不限速）</label>
-        <div class="speed-grid">
-          <div class="speed-sub">
-            <span>下载上限（Mbps）</span>
-            <input class="input" id="d-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+      <div class="form-section" id="d-sec-quota">
+        <div class="form-section-title">配额管理</div>
+        <div class="field" id="d-quota-field">
+          <label for="d-quota">流量限额</label>
+          <input class="input" id="d-quota" type="number" min="0" step="0.1" inputmode="decimal" required>
+          <ul class="help-list">
+            <li>单位GB，填0表示不限量</li>
+            <li>修改额度不清零已用流量，调高后自动恢复超额停用</li>
+          </ul>
+        </div>
+
+        <div class="field" id="d-exp-field">
+          <label for="d-exp">到期日期</label>
+          <div class="input-row">
+            <input class="input date-trigger" id="d-exp" type="text" readonly placeholder="永不过期，点击选择日期" autocomplete="off">
+            <button class="btn sm" type="button" id="d-exp-clear">清除</button>
           </div>
-          <div class="speed-sub">
-            <span>上传上限（Mbps）</span>
-            <input class="input" id="d-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
-          </div>
+          <ul class="help-list">
+            <li>按北京时间UTC+8计算且含当天，留空为永不过期</li>
+            <li>延长日期后，因到期停用的账号将自动恢复</li>
+          </ul>
         </div>
-        <div class="preset-row" data-speed-target="d">
-          <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
-          <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
-          <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
-          <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
-          <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
-        </div>
-        <div class="help" id="d-speed-help">Hysteria2 服务端原生硬限速；TUIC 下载方向通过 Linux tc 限速。</div>
       </div>
 
-      <div class="field" id="d-ip-field">
-        <label>分配 IP（多选，全不选 = 使用全部 IP）</label>
-        <div class="ip-pick-list" id="d-ip-list"></div>
-        <div class="help">勾选后仅向该用户下发所选 IP 节点，并自动将首个 IPv4 / IPv6 绑定为独立出站地址。</div>
+      <div class="form-section" id="d-sec-network">
+        <div class="form-section-title">网络策略</div>
+        <div class="field" id="d-priority-field">
+          <label for="d-priority">流量优先级</label>
+          <select class="input" id="d-priority">
+            <option value="standard">普通</option>
+            <option value="vip">高级 ⚡</option>
+          </select>
+          <ul class="help-list">
+            <li>普通：晚高峰拥堵时按权重让路</li>
+            <li>高级：晚高峰拥堵时优先保障发包</li>
+            <li>闲时两者均无权重限制，均可跑满可用带宽</li>
+          </ul>
+        </div>
+
+        <div class="field" id="d-speed-field">
+          <label>网速上限</label>
+          <div class="speed-grid">
+            <div class="speed-sub">
+              <span>下载上限</span>
+              <input class="input" id="d-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+            <div class="speed-sub">
+              <span>上传上限</span>
+              <input class="input" id="d-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+          </div>
+          <div class="preset-row" data-speed-target="d">
+            <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
+            <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
+            <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
+            <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
+            <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+          </div>
+          <ul class="help-list">
+            <li>单位Mbps，填0表示不限速</li>
+            <li id="d-speed-help">Hysteria2上下行原生硬限速，TUIC下载由Linux tc限速</li>
+          </ul>
+        </div>
+
+        <div class="field" id="d-ip-field">
+          <label>分配IP</label>
+          <div class="ip-pick-list" id="d-ip-list"></div>
+          <ul class="help-list">
+            <li>支持多选，全不选默认下发全部可用IP</li>
+            <li>勾选后仅下发所选节点，并绑定独立出站地址</li>
+          </ul>
+        </div>
       </div>
 
       <button class="btn primary" type="submit" id="d-save">保存资料修改</button>
@@ -1190,65 +1251,106 @@
   <dialog id="create-dialog">
     <form class="dialog-body" id="create-form">
       <h2 class="dialog-title">新建用户</h2>
-      <p class="dialog-copy">创建成功后会自动生成独立订阅地址、Hysteria2 与 TUIC 端口。</p>
-      <div class="field">
-        <label for="c-username">用户名</label>
-        <input class="input" id="c-username" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" autocomplete="off" placeholder="例如 alice" required>
-        <div class="help">只能包含字母、数字、下划线和连字符（1–32 位）。</div>
-      </div>
-      <div class="field">
-        <label for="c-quota">流量限额（GB，0 表示不限量）</label>
-        <input class="input" id="c-quota" type="number" min="0" step="0.1" value="100" inputmode="decimal" required>
-      </div>
-      <div class="field">
-        <label for="c-note">备注（可选，最多 64 字）</label>
-        <input class="input" id="c-note" maxlength="64" placeholder="例如：舍友小李">
-      </div>
-      <div class="field">
-        <label for="c-mode">订阅模式</label>
-        <select class="input" id="c-mode">
-          <option value="campus">校园免流（优先 IPv6 + QQ/微信分流）</option>
-          <option value="normal">常规分流（全节点 + 国内直连/国外代理）</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="c-priority">流量优先级</label>
-        <select class="input" id="c-priority">
-          <option value="standard">普通用户（闲时无限制，高峰按权重让路）</option>
-          <option value="vip">⚡ 高级用户（闲时无限制，高峰优先保障）</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="c-exp">到期日期（可选，北京时间 UTC+8，含当天）</label>
-        <div class="input-row">
-          <input class="input date-trigger" id="c-exp" type="text" readonly placeholder="永不过期（点击选择日期）" autocomplete="off">
-          <button class="btn sm" type="button" id="c-exp-clear">清除</button>
+      <p class="dialog-copy">创建成功后自动生成独立订阅地址、Hysteria2与TUIC端口。</p>
+
+      <div class="form-section">
+        <div class="form-section-title">基础信息</div>
+        <div class="field">
+          <label for="c-username">用户名</label>
+          <input class="input" id="c-username" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" autocomplete="off" placeholder="例如 alice" required>
+          <ul class="help-list">
+            <li>支持字母、数字、下划线与连字符，长度1–32位</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label for="c-note">备注</label>
+          <input class="input" id="c-note" maxlength="64" placeholder="例如：舍友小李">
+          <ul class="help-list">
+            <li>选填，最多64字，展示在用户卡片顶部</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label for="c-mode">订阅模式</label>
+          <select class="input" id="c-mode">
+            <option value="campus">校园免流</option>
+            <option value="normal">科学上网</option>
+          </select>
+          <ul class="help-list">
+            <li>校园免流：优先IPv6免流节点，内置QQ/微信分流</li>
+            <li>科学上网：全节点测速择优，国内直连、国外代理</li>
+            <li>两者共用同一订阅链接，切换后刷新订阅即生效</li>
+          </ul>
         </div>
       </div>
-      <div class="field">
-        <label>网速上限（可选，Mbps，0 表示不限速）</label>
-        <div class="speed-grid">
-          <div class="speed-sub">
-            <span>下载上限（Mbps）</span>
-            <input class="input" id="c-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+
+      <div class="form-section">
+        <div class="form-section-title">配额管理</div>
+        <div class="field">
+          <label for="c-quota">流量限额</label>
+          <input class="input" id="c-quota" type="number" min="0" step="0.1" value="100" inputmode="decimal" required>
+          <ul class="help-list">
+            <li>单位GB，填0表示不限量</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label for="c-exp">到期日期</label>
+          <div class="input-row">
+            <input class="input date-trigger" id="c-exp" type="text" readonly placeholder="永不过期，点击选择日期" autocomplete="off">
+            <button class="btn sm" type="button" id="c-exp-clear">清除</button>
           </div>
-          <div class="speed-sub">
-            <span>上传上限（Mbps）</span>
-            <input class="input" id="c-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric">
+          <ul class="help-list">
+            <li>选填，按北京时间UTC+8计算且含当天，留空为永不过期</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">网络策略</div>
+        <div class="field">
+          <label for="c-priority">流量优先级</label>
+          <select class="input" id="c-priority">
+            <option value="standard">普通</option>
+            <option value="vip">高级 ⚡</option>
+          </select>
+          <ul class="help-list">
+            <li>普通：晚高峰拥堵时按权重让路</li>
+            <li>高级：晚高峰拥堵时优先保障发包</li>
+            <li>闲时两者均无权重限制，均可跑满可用带宽</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label>网速上限</label>
+          <div class="speed-grid">
+            <div class="speed-sub">
+              <span>下载上限</span>
+              <input class="input" id="c-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+            <div class="speed-sub">
+              <span>上传上限</span>
+              <input class="input" id="c-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
           </div>
+          <div class="preset-row" data-speed-target="c">
+            <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
+            <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
+            <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
+            <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
+            <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+          </div>
+          <ul class="help-list">
+            <li>选填，单位Mbps，填0表示不限速</li>
+          </ul>
         </div>
-        <div class="preset-row" data-speed-target="c">
-          <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
-          <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
-          <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
-          <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
-          <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+        <div class="field">
+          <label>分配IP</label>
+          <div class="ip-pick-list" id="c-ip-list"></div>
+          <ul class="help-list">
+            <li>选填多选，全不选默认下发全部可用IP</li>
+            <li>勾选后仅下发所选节点，并绑定独立出站地址</li>
+          </ul>
         </div>
       </div>
-      <div class="field">
-        <label>分配 IP（可选，全不选 = 使用全部 IP）</label>
-        <div class="ip-pick-list" id="c-ip-list"></div>
-      </div>
+
       <div class="dialog-actions">
         <button class="btn" type="button" data-close="create-dialog">取消</button>
         <button class="btn primary" type="submit" id="c-submit">创建用户</button>
@@ -1502,7 +1604,7 @@
       }
 
       function modeBadgeHtml(user) {
-        if (user.sub_mode === 'normal') return '<span class="badge mode-normal">常规分流</span>';
+        if (user.sub_mode === 'normal') return '<span class="badge mode-normal">科学上网</span>';
         return '<span class="badge mode-campus">校园免流</span>';
       }
 
@@ -2327,6 +2429,7 @@
         const isAdmin = Boolean(user.is_admin);
         const displayNote = user.note || (isAdmin ? '管理员' : '');
         state.drawerUser = user.username;
+        $('#drawer-form').classList.toggle('is-admin', isAdmin);
         $('#d-name').textContent = displayNote ? displayNote : user.username;
         $('#d-role').textContent = displayNote
           ? `${user.username} · ${isAdmin ? '管理员' : '普通用户'} · ${portsText(user)}`
@@ -2335,6 +2438,8 @@
         $('#d-mode').value = user.sub_mode === 'normal' ? 'normal' : 'campus';
 
         $('#d-admin-notice').style.display = isAdmin ? 'block' : 'none';
+        $('#d-sec-quota').style.display = isAdmin ? 'none' : 'flex';
+        $('#d-sec-network').style.display = isAdmin ? 'none' : 'flex';
         $('#d-quota-field').style.display = isAdmin ? 'none' : 'flex';
         $('#d-priority-field').style.display = isAdmin ? 'none' : 'flex';
         $('#d-exp-field').style.display = isAdmin ? 'none' : 'flex';
@@ -2350,8 +2455,8 @@
           $('#d-down-mbps').value = Number(user.down_mbps || 0);
           $('#d-up-mbps').value = Number(user.up_mbps || 0);
           $('#d-speed-help').textContent = state.tcSupported
-            ? 'Hysteria2 上下行原生硬限速；TUIC 下载方向已启用 Linux tc 网卡限速。'
-            : 'Hysteria2 上下行原生硬限速；当前环境未检测到 Linux tc，TUIC 暂不限速。';
+            ? 'Hysteria2上下行原生硬限速，TUIC下载由Linux tc限速'
+            : 'Hysteria2上下行原生硬限速，当前未检测到Linux tc、TUIC暂不限速';
           renderIpPicker($('#d-ip-list'), user.assigned_ips || []);
           $('#d-toggle-btn').textContent = user.enabled ? '停用该用户' : '启用该用户';
         }
@@ -3496,7 +3601,7 @@
                   <div class="avatar${u.is_admin ? ' adm' : ''}" style="width:30px;height:30px;font-size:12px;border-radius:8px">${escapeHtml((u.username || '?').slice(0, 1).toUpperCase())}</div>
                   <div style="min-width:0">
                     <div class="site-name">${uname}${u.note ? ` <span class="v-sub" style="font-weight:400">· ${escapeHtml(u.note)}</span>` : ''}</div>
-                    <div class="v-sub" style="font-size:11px">${u.sub_mode === 'normal' ? '常规分流' : '校园免流'} · 已选 ${uGroups.length}/${groupIds.length} 组</div>
+                    <div class="v-sub" style="font-size:11px">${u.sub_mode === 'normal' ? '科学上网' : '校园免流'} · 已选 ${uGroups.length}/${groupIds.length} 组</div>
                   </div>
                 </div>
                 <button class="btn sm" type="button" data-dr-user-all="${uname}">${allOn ? '清空' : '全选'}</button>

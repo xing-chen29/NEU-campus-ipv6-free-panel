@@ -1474,7 +1474,7 @@ def subscription_content_disposition(row: sqlite3.Row) -> str:
     sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
     if sub_mode == "normal":
         ascii_name = "normal-proxy"
-        utf8_name = "常规代理"
+        utf8_name = "科学上网"
     else:
         ascii_name = "campus-free"
         utf8_name = "校园免流"
