@@ -1,12 +1,11 @@
 # 阶段进度与交接日志
 
-## 当前状态（最近更新：2026-12-13）
-- **项目阶段**：已完成全部核心功能、按用户IP分配与双协议网速上限、三级QoS流量分级与管理员专属面板分离，并新增**夜间校园网免费时段自动国内直连与外网双栈择优**功能（`sing-box.sh`已升级至`v2.1.0-panel (2026.12.13)`）。
+## 当前状态（最近更新：2026-12-15）
+- **项目阶段**：已发布`v1.1.0`标签并继续完成了**`IP直连`（`direct_ips`）分组、本机IPv6一键快捷填入、`国内IPv6直连`（`cn_ipv6`）纯IPv6直连分组与AAAA检测、以及彻底去依赖化移除远程`direct-whitelist`（`rules/direct.yaml`）**，所有域名/IP/国内IPv6直连规则现完全由本项目网页控制台与订阅生成器自托管。
 - **验证基线**：
-  - `python -m unittest discover -s . -p "test_*.py" -v`：**30/30全部通过**（含`sing-box.sh`内嵌Base64字节级一致性校验、夜间免费时段分钟级防计费缓冲、跨午夜窗口及动态接口测试）。
-  - Python3.8AST兼容性校验（`feature_version=(3, 8)`）通过；`admin-page.html`内联JS经`node --check`语法检查通过。
-  - 临时端口HTTP端到端测试（`/admin`含`#night-free-form`/`#night-free-badge`、`PATCH /admin/api/server-quota`校验与更新、`/user/<token>/direct-rules?mode=night-cn`及`/user/<token>/proxies?pool=auto`昼夜切换）全部通过。
-- **未决待办**：无阻塞项。
+  - `python -m unittest discover -s . -p "test_*.py"`：**32/32全部通过**（覆盖`direct_ips`校验与内联、`cn_ipv6`按需注入与模式隔离、内置8条东大校园网段与`tailscaled.exe`、移除`direct-whitelist`、非管理员用量隐私隔离、夜间免费时段缓冲与`sing-box.sh`内嵌Base64字节一致性）。
+  - Python3.8AST兼容性校验（`feature_version=(3, 8)`）通过；`admin-page.html`内联JS经`node`语法检查通过。
+- **未决待办**：无阻塞项（后续如发新Release可更新`README.md`与`CHANGELOG.md`补充`国内IPv6直连`与去`direct-whitelist`说明）。
 
 ## 已验收功能清单
 1. **免密安全管理控制台（`/admin`）**
@@ -41,6 +40,15 @@
    - 「账单与设置」全局开关（默认关闭，默认时段`00:00–05:00`UTC+8，支持自定义与跨午夜时段），对所有`campus`校园免流用户统一生效。
    - 复用Nginx已放行的`/user/<token>/direct-rules?mode=night-cn`与`/user/<token>/proxies?pool=auto`（均走SQLite只读无锁连接，60秒客户端轮询），无需修改存量VPS的`nginx.conf`即可热更新。
    - 内置延后1分钟开启、提前3分钟切回纯IPv6免流的安全缓冲（如`00:00–05:00`实际生效为`00:01–04:57`），并将`RULE-SET,night-cn-direct,DIRECT`置于`reject`之后、`QQ.exe`/`Weixin.exe`之前，兼顾夜间QQ/微信国内直连满速与白天`💬 QQ/微信分流`分组控制。
+9. **隐私隔离、UI重构与`IP直连`分组（`direct_ips`）**
+   - `📊 整体流量检测`与`Subscription-Userinfo`严格隔离：仅管理员可见全服汇总与各用户明细，普通用户（含不限量账号）仅显示自身1条用量。
+   - 原`常规分流`/`常规代理`统一更名为`科学上网`；非管理员管理抽屉与新建弹窗重组为「基础信息 / 配额管理 / 网络策略」3大区块并改为弱色分行注释，优先级标签精简为`普通` / `高级 ⚡`；「账单与设置」改为双列等高卡片网格。
+   - 「直连规则」新增第5组`IP直连`（`direct_ips`，默认全局关闭）：支持单IPv4/IPv6与CIDR网段、自动附加`no-resolve`、禁止`0.0.0.0/0`和`::/0`、跳过443/80网页测速、支持CSV/JSON导入导出，并提供「＋ 本机IPv6」一键快捷按钮放行VPS SSH与`/admin`后台。
+10. **`国内IPv6直连`分组（`cn_ipv6`）与彻底去`direct-whitelist`依赖**
+    - 「直连规则」新增第6组`国内IPv6直连`（`cn_ipv6`，默认全局关闭），内置18条经教育网ECS（`202.118.1.1/24`）实测有AAAA记录的高稳站点（含`bilivideo.com`/`hdslb.com`/`zhihu.com`/`taobao.com`/`jd.com`/`163.com`/`byr.pt`等，刻意剔除`bilibili.com`、`baidu.com`等主域无AAAA站点）。
+    - 按需注入订阅：仅在`campus`校园免流模式且存在生效`cn_ipv6`域名时，注入强制纯IPv6直连出站`🆓 纯IPv6直连`（`type: direct`, `ip-version: ipv6`, `udp: true`，零校园网IPv4扣费风险）与`🇨🇳 国内IPv6直连`切换组（`['🆓 纯IPv6直连', '🆓 免流节点']`），规则位于`night-cn-direct`下方；`科学上网`模式绝不注入。
+    - `POST /admin/api/direct-rules/check`支持`ipv6_only: true`（专门查`AF_INET6` AAAA+IPv6端口）；左侧「全局连通性 -> 全部检测」并发合并前4组双栈检测与`cn_ipv6`纯IPv6检测（共45站）。
+    - 彻底移除对远程GitHub`rules/direct.yaml`（`direct-whitelist`）的依赖：`sb-user.py`与`sing-box.sh`自动剥离旧`direct-whitelist`，并将8条东大校园网IPv4段与`tailscaled.exe`幂等内置进`campus`订阅；`rules/direct.yaml`同步移除`QQ.exe`/`Weixin.exe`防旧客户端冲突。
 
 ## 后续修 Bug 常用命令速查
 

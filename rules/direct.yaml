@@ -3,8 +3,6 @@ payload:
   - DOMAIN-SUFFIX,neu.edu.cn
   - DOMAIN,pan.baidu.com
   - DOMAIN,byr.pt
-  - PROCESS-NAME,QQ.exe
-  - PROCESS-NAME,Weixin.exe
   - PROCESS-NAME,tailscaled.exe
   - PROCESS-NAME,BaiduNetdisk.exe
   - PROCESS-NAME,baidunetdiskhost.exe

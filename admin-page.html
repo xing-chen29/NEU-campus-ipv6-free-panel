@@ -3566,12 +3566,63 @@
         const all = [];
         const seen = new Set();
         getGroupIds().forEach(gid => {
-          if (gid === DR_IP_GROUP_ID || gid === DR_CN_IPV6_GROUP_ID) return;
+          if (gid === DR_IP_GROUP_ID) return;
           collectGroupDomains(gid).forEach(d => {
             if (!seen.has(d)) { seen.add(d); all.push(d); }
           });
         });
         return all;
+      }
+
+      async function runAllDirectDomainChecks() {
+        if (state.drChecking) return;
+        const normalDomains = [];
+        const normalSeen = new Set();
+        getGroupIds().forEach(gid => {
+          if (gid === DR_IP_GROUP_ID || gid === DR_CN_IPV6_GROUP_ID) return;
+          collectGroupDomains(gid).forEach(d => {
+            if (!normalSeen.has(d)) { normalSeen.add(d); normalDomains.push(d); }
+          });
+        });
+        const v6Domains = collectGroupDomains(DR_CN_IPV6_GROUP_ID);
+        if (!normalDomains.length && !v6Domains.length) {
+          toast('当前没有可检测的网站', true);
+          return;
+        }
+        state.drChecking = true;
+        renderDirectRules();
+        try {
+          const tasks = [];
+          if (normalDomains.length) {
+            tasks.push(request('/direct-rules/check', {
+              method: 'POST',
+              body: JSON.stringify({ domains: normalDomains, ipv6_only: false })
+            }));
+          }
+          if (v6Domains.length) {
+            tasks.push(request('/direct-rules/check', {
+              method: 'POST',
+              body: JSON.stringify({ domains: v6Domains, ipv6_only: true })
+            }));
+          }
+          const responses = await Promise.all(tasks);
+          let okTotal = 0;
+          let failTotal = 0;
+          responses.forEach(data => {
+            (data.results || []).forEach(item => {
+              if (item && item.domain) state.drChecks[item.domain] = item;
+            });
+            const s = data.summary || { ok: 0, fail: 0 };
+            okTotal += Number(s.ok || 0);
+            failTotal += Number(s.fail || 0);
+          });
+          toast(`全部网站检测完成：连通 ${okTotal}，失败 ${failTotal}`);
+        } catch (err) {
+          toast(err.message, true);
+        } finally {
+          state.drChecking = false;
+          renderDirectRules();
+        }
       }
 
       function summarizeChecks(domains) {
@@ -3886,7 +3937,7 @@
         const checkAllBtn = e.target.closest('[data-dr-check-all]');
         if (checkAllBtn) {
           e.stopPropagation();
-          await runDirectDomainCheck(collectAllDirectDomains(), '全部网站检测');
+          await runAllDirectDomainChecks();
           return;
         }
         const sw = e.target.closest('[data-dr-toggle-group]');

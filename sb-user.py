@@ -211,9 +211,21 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
             {"domain": "xiaohongshu.com", "label": "小红书"},
             {"domain": "iqiyi.com", "label": "爱奇艺"},
             {"domain": "youku.com", "label": "优酷"},
+            {"domain": "byr.pt", "label": "北邮人PT"},
         ],
     },
 }
+NEU_CAMPUS_BUILTIN_RULES: tuple[str, ...] = (
+    "PROCESS-NAME,tailscaled.exe,DIRECT",
+    "IP-CIDR,202.118.0.0/19,DIRECT,no-resolve",
+    "IP-CIDR,202.199.0.0/20,DIRECT,no-resolve",
+    "IP-CIDR,210.30.192.0/20,DIRECT,no-resolve",
+    "IP-CIDR,219.216.64.0/18,DIRECT,no-resolve",
+    "IP-CIDR,58.154.160.0/19,DIRECT,no-resolve",
+    "IP-CIDR,58.154.192.0/18,DIRECT,no-resolve",
+    "IP-CIDR,118.202.0.0/19,DIRECT,no-resolve",
+    "IP-CIDR,118.202.32.0/20,DIRECT,no-resolve",
+)
 MULTI_PART_PUBLIC_SUFFIXES = frozenset({
     "edu.cn", "gov.cn", "com.cn", "net.cn", "org.cn", "ac.cn", "mil.cn",
     "co.uk", "ac.uk", "org.uk", "gov.uk",
@@ -2103,6 +2115,33 @@ def apply_campus_mode(
         "",
         config,
     )
+    missing_campus_rules = [
+        f"  - {rule}" for rule in NEU_CAMPUS_BUILTIN_RULES if rule not in config
+    ]
+    if missing_campus_rules:
+        campus_block = "\n".join(missing_campus_rules)
+        if re.search(r"(?m)^[ \t]*-[ \t]*IP-CIDR,172\.16\.0\.0/12,", config):
+            config, _ = re.subn(
+                r"(?m)^([ \t]*-[ \t]*IP-CIDR,172\.16\.0\.0/12,)",
+                lambda m: f"{campus_block}\n{m.group(1)}",
+                config,
+                count=1,
+            )
+        elif re.search(r"(?m)^[ \t]*-[ \t]*MATCH,", config):
+            config, _ = re.subn(
+                r"(?m)^([ \t]*-[ \t]*MATCH,)",
+                lambda m: f"{campus_block}\n{m.group(1)}",
+                config,
+                count=1,
+            )
+        else:
+            config, _ = re.subn(
+                r"(?m)^rules:[ \t]*$",
+                lambda _m: f"rules:\n{campus_block}",
+                config,
+                count=1,
+            )
+
     tail_rules: list[str] = []
     if direct_rules_url or "night-cn-direct:" in config:
         tail_rules.append("  - RULE-SET,night-cn-direct,DIRECT")
@@ -2128,9 +2167,14 @@ def apply_campus_mode(
 
 def apply_normal_mode(config: str) -> str:
     """Render dynamic normal split-routing config with simplified 4-group layout."""
-    # Remove unused IPv6-only proxy provider and campus night-cn-direct provider in normal mode.
+    # Remove unused IPv6-only proxy provider, legacy direct-whitelist, and campus night-cn-direct provider in normal mode.
     config = re.sub(
         r"(?m)^[ \t]{2}仅IPv6节点:[ \t]*\n(?:(?:[ \t]{4,}.*|[ \t]*)\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]{2}direct-whitelist:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
         "",
         config,
     )
@@ -2173,8 +2217,6 @@ def apply_normal_mode(config: str) -> str:
             count=1,
         )
     normal_rules: list[str] = []
-    if re.search(r"(?m)^\s{2}direct-whitelist:\s*$", config):
-        normal_rules.append("  - RULE-SET,direct-whitelist,DIRECT")
     if re.search(r"(?m)^\s{2}reject:\s*$", config):
         normal_rules.append("  - RULE-SET,reject,🛑 全球拦截")
     normal_rules.extend([
@@ -2197,14 +2239,14 @@ def apply_normal_mode(config: str) -> str:
 def inline_direct_rules(
     config: str, domains: list[str], ip_cidrs: list[str] | None = None
 ) -> str:
-    """Strip any legacy custom-direct provider/rule and inline DOMAIN-SUFFIX & IP-CIDR(6) direct rules."""
+    """Strip legacy remote direct-whitelist/custom-direct rules and inline DOMAIN-SUFFIX & IP-CIDR(6) direct rules."""
     config = re.sub(
-        r"(?m)^[ \t]{2}custom-direct:[ \t]*\n(?:[ \t]{4,}.*\n)*",
+        r"(?m)^[ \t]{2}(?:custom-direct|direct-whitelist):[ \t]*\n(?:[ \t]{4,}.*\n)*",
         "",
         config,
     )
     config = re.sub(
-        r"(?m)^[ \t]*-[ \t]*RULE-SET,custom-direct,DIRECT[ \t]*\n?",
+        r"(?m)^[ \t]*-[ \t]*RULE-SET,(?:custom-direct|direct-whitelist),DIRECT[ \t]*\n?",
         "",
         config,
     )
@@ -2220,20 +2262,12 @@ def inline_direct_rules(
     if not to_insert:
         return config
     block = "\n".join(to_insert)
-    if re.search(r"(?m)^\s*-\s*RULE-SET,direct-whitelist,DIRECT\s*$", config):
-        config = re.sub(
-            r"(?m)^(\s*-\s*RULE-SET,direct-whitelist,DIRECT[ \t]*)$",
-            lambda match: f"{match.group(1)}\n{block}",
-            config,
-            count=1,
-        )
-    else:
-        config, _ = re.subn(
-            r"(?m)^rules:[ \t]*$",
-            lambda _match: f"rules:\n{block}",
-            config,
-            count=1,
-        )
+    config, _ = re.subn(
+        r"(?m)^rules:[ \t]*$",
+        lambda _match: f"rules:\n{block}",
+        config,
+        count=1,
+    )
     return config
 
 
