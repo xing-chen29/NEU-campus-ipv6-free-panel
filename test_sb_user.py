@@ -2458,6 +2458,89 @@ rules:
             server.server_close()
             thread.join(timeout=5)
 
+    def test_direct_ip_group_normalization_guard_and_subscription_inlining(self):
+        # Normalization checks
+        self.assertEqual(sb_user.normalize_direct_ip("202.118.1.1"), "202.118.1.1/32")
+        self.assertEqual(sb_user.normalize_direct_ip("202.118.1.5/19"), "202.118.0.0/19")
+        self.assertEqual(
+            sb_user.normalize_direct_ip("[2607:f130:0:14d::ee5a:5f70]"),
+            "2607:f130:0:14d::ee5a:5f70/128",
+        )
+        self.assertEqual(
+            sb_user.normalize_direct_ip("- IP-CIDR6,2607:f130:0:14d::ee5a:5f70/128,DIRECT,no-resolve"),
+            "2607:f130:0:14d::ee5a:5f70/128",
+        )
+        self.assertEqual(
+            sb_user.normalize_direct_ip("IP-CIDR,202.118.0.0/19,DIRECT,no-resolve"),
+            "202.118.0.0/19",
+        )
+        # Reject 0.0.0.0/0, ::/0 and invalid inputs
+        for bad in ("0.0.0.0/0", "::/0", "not-an-ip", "202.118.1.1/33", ""):
+            with self.assertRaises(sb_user.ManagerError):
+                sb_user.normalize_direct_ip(bad)
+
+        with contextlib.closing(sb_user.connect()) as conn:
+            sb_user.cmd_init(conn, argparse.Namespace())
+            sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            sb_user.cmd_add(conn, argparse.Namespace(username="alice", quota_gb="50"))
+
+            # Default: direct_ips is in all_groups but globally OFF
+            api0 = sb_user.direct_rules_api_payload(conn)
+            self.assertIn("direct_ips", api0["all_groups"])
+            self.assertNotIn("direct_ips", api0["enabled_groups"])
+
+            # Add IP entries while globally OFF -> not rendered yet
+            sb_user.save_direct_rules_config(conn, {
+                "enabled_groups": ["custom"],
+                "disabled_domains": [],
+                "custom_entries": [
+                    {"group": "direct_ips", "domain": "[2607:f130:0:14d::ee5a:5f70]", "label": "本机IPv6", "enabled": True},
+                    {"group": "direct_ips", "domain": "202.118.0.0/19", "label": "校内网段", "enabled": True},
+                ],
+            })
+            sb_user.render_subscriptions(conn)
+            admin = sb_user.get_user(conn, "admin")
+            alice = sb_user.get_user(conn, "alice")
+            cfg_off = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            self.assertNotIn("2607:f130:0:14d::ee5a:5f70/128", cfg_off)
+
+            # Turn on direct_ips globally, exclude direct_ips for alice -> only admin gets IP rules
+            sb_user.save_direct_rules_config(conn, {
+                "enabled_groups": ["custom", "direct_ips"],
+                "disabled_domains": [],
+                "custom_entries": [
+                    {"group": "direct_ips", "domain": "[2607:f130:0:14d::ee5a:5f70]", "label": "本机IPv6", "enabled": True},
+                    {"group": "direct_ips", "domain": "202.118.0.0/19", "label": "校内网段", "enabled": True},
+                ],
+            })
+            conn.execute(
+                "UPDATE users SET direct_rule_groups=? WHERE username='alice'",
+                (json.dumps(["custom"]),),
+            )
+            conn.commit()
+            # Render twice to verify idempotency
+            sb_user.render_subscriptions(conn)
+            sb_user.render_subscriptions(conn)
+
+            admin = sb_user.get_user(conn, "admin")
+            alice = sb_user.get_user(conn, "alice")
+            admin_cfg = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
+
+            self.assertEqual(admin_cfg.count("  - IP-CIDR6,2607:f130:0:14d::ee5a:5f70/128,DIRECT,no-resolve"), 1)
+            self.assertEqual(admin_cfg.count("  - IP-CIDR,202.118.0.0/19,DIRECT,no-resolve"), 1)
+            self.assertLess(
+                admin_cfg.index("IP-CIDR6,2607:f130:0:14d::ee5a:5f70/128,DIRECT,no-resolve"),
+                admin_cfg.index("RULE-SET,reject,REJECT"),
+            )
+            self.assertNotIn("2607:f130:0:14d::ee5a:5f70/128", alice_cfg)
+
+            admin_dr_yaml = sb_user.render_user_direct_rules_yaml(conn, admin)
+            self.assertIn("  - IP-CIDR6,2607:f130:0:14d::ee5a:5f70/128,no-resolve", admin_dr_yaml)
+            self.assertIn("  - IP-CIDR,202.118.0.0/19,no-resolve", admin_dr_yaml)
+            alice_dr_yaml = sb_user.render_user_direct_rules_yaml(conn, alice)
+            self.assertEqual(alice_dr_yaml, "payload: []\n")
+
 
 if __name__ == "__main__":
     unittest.main()

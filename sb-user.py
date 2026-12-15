@@ -116,7 +116,8 @@ TOKEN_RE = re.compile(r"^[a-f0-9]{64}$")
 IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 DIRECT_RULES_META_KEY = "direct_rules_json"
-DIRECT_RULE_GROUP_IDS = ("cn_papers", "en_papers", "campus_common", "custom")
+DIRECT_IP_GROUP_ID = "direct_ips"
+DIRECT_RULE_GROUP_IDS = ("cn_papers", "en_papers", "campus_common", "custom", DIRECT_IP_GROUP_ID)
 DEFAULT_USER_DIRECT_RULE_GROUPS_JSON = json.dumps(
     list(DIRECT_RULE_GROUP_IDS), separators=(",", ":")
 )
@@ -174,6 +175,11 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
     "custom": {
         "id": "custom",
         "name": "自定义直连网站",
+        "domains": [],
+    },
+    "direct_ips": {
+        "id": "direct_ips",
+        "name": "IP直连",
         "domains": [],
     },
 }
@@ -258,7 +264,7 @@ def connect() -> sqlite3.Connection:
             note TEXT NOT NULL DEFAULT '',
             expires_at TEXT NOT NULL DEFAULT '',
             sub_mode TEXT NOT NULL DEFAULT 'campus' CHECK (sub_mode IN ('campus', 'normal')),
-            direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom"]',
+            direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom","direct_ips"]',
             assigned_ips TEXT NOT NULL DEFAULT '[]',
             down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0),
             up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0),
@@ -390,6 +396,19 @@ def connect() -> sqlite3.Connection:
             json.dumps(DEFAULT_GLOBAL_DIRECT_RULES, ensure_ascii=False, separators=(",", ":")),
         ),
     )
+    if conn.execute("SELECT 1 FROM meta WHERE key='direct_ips_group_migrated'").fetchone() is None:
+        legacy_all = {"cn_papers", "en_papers", "campus_common", "custom"}
+        for urow in conn.execute("SELECT id, direct_rule_groups FROM users").fetchall():
+            cur_groups = parse_user_direct_rule_groups(urow["direct_rule_groups"])
+            if legacy_all.issubset(set(cur_groups)) and DIRECT_IP_GROUP_ID not in cur_groups:
+                cur_groups.append(DIRECT_IP_GROUP_ID)
+                conn.execute(
+                    "UPDATE users SET direct_rule_groups=? WHERE id=?",
+                    (json.dumps(cur_groups, separators=(",", ":")), urow["id"]),
+                )
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES ('direct_ips_group_migrated','1')"
+        )
     cycle_id = current_billing_cycle(conn)
     existing_cycle = conn.execute(
         "SELECT value FROM meta WHERE key=?", (TRAFFIC_MONTH_META_KEY,)
@@ -1012,6 +1031,52 @@ def normalize_direct_domain(raw: object) -> str:
     return ".".join(labels[-2:])
 
 
+def normalize_direct_ip(raw: object) -> str:
+    """Normalize a single IPv4/IPv6 address, CIDR subnet, or Clash IP-CIDR(6) rule line."""
+    if not isinstance(raw, str):
+        raise ManagerError("IP或网段必须是字符串。")
+    text = raw.strip()
+    if not text:
+        raise ManagerError("IP或网段不能为空。")
+    if text.startswith("- "):
+        text = text[2:].strip()
+    upper = text.upper()
+    if upper.startswith("IP-CIDR6,") or upper.startswith("IP-CIDR,"):
+        parts = text.split(",", 2)
+        text = parts[1].strip().strip("\"'") if len(parts) >= 2 else ""
+    text = text.strip().strip("\"'")
+    if text.startswith("["):
+        end_bracket = text.find("]")
+        if end_bracket > 1:
+            suffix = text[end_bracket + 1:].strip()
+            if suffix.startswith("/"):
+                text = text[1:end_bracket] + suffix
+            else:
+                text = text[1:end_bracket]
+    if not text:
+        raise ManagerError(f"无效的IP地址或CIDR网段：{raw}")
+    try:
+        network = ipaddress.ip_network(text, strict=False)
+    except ValueError as exc:
+        raise ManagerError(f"无效的IP地址或CIDR网段：{raw}") from exc
+    if network.prefixlen == 0:
+        raise ManagerError("禁止添加0.0.0.0/0或::/0全网段规则，否则会导致全部流量直连。")
+    return str(network)
+
+
+def normalize_direct_rule_value(group: str, raw: object) -> str:
+    if group == DIRECT_IP_GROUP_ID:
+        return normalize_direct_ip(raw)
+    return normalize_direct_domain(raw)
+
+
+def format_direct_ip_rule(cidr: str, *, with_target: bool = True) -> str:
+    rule_type = "IP-CIDR6" if ":" in cidr else "IP-CIDR"
+    if with_target:
+        return f"{rule_type},{cidr},DIRECT,no-resolve"
+    return f"{rule_type},{cidr},no-resolve"
+
+
 def parse_user_direct_rule_groups(raw: object) -> list[str]:
     if isinstance(raw, list):
         items = raw
@@ -1083,7 +1148,7 @@ def load_direct_rules_config(conn: sqlite3.Connection) -> dict[str, object]:
             if not isinstance(group, str) or group not in DIRECT_RULE_GROUP_IDS:
                 continue
             try:
-                domain = normalize_direct_domain(entry.get("domain"))
+                domain = normalize_direct_rule_value(group, entry.get("domain"))
             except ManagerError:
                 continue
             pair = (group, domain)
@@ -1302,7 +1367,7 @@ def save_direct_rules_config(
         group = entry.get("group")
         if not isinstance(group, str) or group not in DIRECT_RULE_GROUP_IDS:
             raise ManagerError(f"无效的直连规则分组：{group}")
-        domain = normalize_direct_domain(entry.get("domain"))
+        domain = normalize_direct_rule_value(group, entry.get("domain"))
         label = parse_note(entry.get("label", ""))
         enabled_val = entry.get("enabled", True)
         if not isinstance(enabled_val, bool):
@@ -1351,6 +1416,8 @@ def user_effective_direct_domains(
     disabled_domains = set(config["disabled_domains"])
     domains: set[str] = set()
     for gid in active_groups:
+        if gid == DIRECT_IP_GROUP_ID:
+            continue
         preset = DIRECT_RULE_PRESETS.get(gid)
         if not preset:
             continue
@@ -1359,16 +1426,48 @@ def user_effective_direct_domains(
             if dom not in disabled_domains:
                 domains.add(dom)
     for entry in config["custom_entries"]:
-        if entry["enabled"] and entry["group"] in active_groups:
+        if (
+            entry["enabled"]
+            and entry["group"] in active_groups
+            and entry["group"] != DIRECT_IP_GROUP_ID
+        ):
             domains.add(entry["domain"])
     return sorted(domains)
 
 
+def user_effective_direct_ips(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    cfg: dict[str, object] | None = None,
+) -> list[str]:
+    config = load_direct_rules_config(conn) if cfg is None else cfg
+    global_enabled = set(config["enabled_groups"])
+    if DIRECT_IP_GROUP_ID not in global_enabled:
+        return []
+    user_groups_raw = (
+        row["direct_rule_groups"]
+        if "direct_rule_groups" in row.keys()
+        else DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
+    )
+    user_enabled = set(parse_user_direct_rule_groups(user_groups_raw))
+    if DIRECT_IP_GROUP_ID not in user_enabled:
+        return []
+    ips: set[str] = set()
+    for entry in config["custom_entries"]:
+        if entry["enabled"] and entry["group"] == DIRECT_IP_GROUP_ID:
+            ips.add(entry["domain"])
+    return sorted(ips)
+
+
 def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) -> str:
-    domains = user_effective_direct_domains(conn, row)
-    if not domains:
+    cfg = load_direct_rules_config(conn)
+    domains = user_effective_direct_domains(conn, row, cfg)
+    ips = user_effective_direct_ips(conn, row, cfg)
+    lines = [f"  - DOMAIN-SUFFIX,{d}" for d in domains]
+    lines.extend(f"  - {format_direct_ip_rule(cidr, with_target=False)}" for cidr in ips)
+    if not lines:
         return "payload: []\n"
-    return "payload:\n" + "\n".join(f"  - DOMAIN-SUFFIX,{d}" for d in domains) + "\n"
+    return "payload:\n" + "\n".join(lines) + "\n"
 
 
 def render_user_night_cn_rules_yaml(
@@ -2003,8 +2102,10 @@ def apply_normal_mode(config: str) -> str:
     return config
 
 
-def inline_direct_rules(config: str, domains: list[str]) -> str:
-    """Strip any legacy custom-direct provider/rule and inline DOMAIN-SUFFIX direct rules."""
+def inline_direct_rules(
+    config: str, domains: list[str], ip_cidrs: list[str] | None = None
+) -> str:
+    """Strip any legacy custom-direct provider/rule and inline DOMAIN-SUFFIX & IP-CIDR(6) direct rules."""
     config = re.sub(
         r"(?m)^[ \t]{2}custom-direct:[ \t]*\n(?:[ \t]{4,}.*\n)*",
         "",
@@ -2020,6 +2121,10 @@ def inline_direct_rules(config: str, domains: list[str]) -> str:
         for dom in domains
         if f"DOMAIN-SUFFIX,{dom},DIRECT" not in config
     ]
+    for cidr in (ip_cidrs or []):
+        rule_line = format_direct_ip_rule(cidr, with_target=True)
+        if rule_line not in config:
+            to_insert.append(f"  - {rule_line}")
     if not to_insert:
         return config
     block = "\n".join(to_insert)
@@ -2080,7 +2185,8 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
                 direct_rules_url=direct_rules_url,
             )
         direct_domains = user_effective_direct_domains(conn, row, direct_rules_cfg)
-        config = inline_direct_rules(config, direct_domains)
+        direct_ips = user_effective_direct_ips(conn, row, direct_rules_cfg)
+        config = inline_direct_rules(config, direct_domains, direct_ips)
         config = add_usage_proxy_group(config, row, everyone, monthly_quota)
         proxies = "proxies:\n" + "\n".join(user_proxy_lines(row, everyone)) + "\n"
         atomic_write(user_dir / "clash-campus-free", config)

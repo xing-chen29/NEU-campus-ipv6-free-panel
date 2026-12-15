@@ -1504,7 +1504,7 @@
           enabled_groups: ['custom'],
           disabled_domains: [],
           custom_entries: [],
-          all_groups: ['cn_papers', 'en_papers', 'campus_common', 'custom']
+          all_groups: ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips']
         }
       };
 
@@ -3327,12 +3327,93 @@
         'co.kr', 'ac.kr'
       ]);
 
+      const DR_IP_GROUP_ID = 'direct_ips';
       const DR_GROUP_META = {
         cn_papers: { title: '中文论文库', desc: '知网 / 万方 / 维普 / 超星等' },
         en_papers: { title: '英文论文库', desc: 'IEEE / Elsevier / Springer / Nature 等' },
         campus_common: { title: '教育网 edu.cn', desc: '全国高校及科研院所域名' },
-        custom: { title: '自定义直连网站', desc: '手动添加的其他论文或校园站点' }
+        custom: { title: '自定义直连网站', desc: '手动添加的其他论文或校园站点' },
+        direct_ips: { title: 'IP直连', desc: '单个IPv4/IPv6或CIDR网段（自动附加no-resolve，不参与网页测速）' }
       };
+
+      function isValidIpv4(ip) {
+        const parts = ip.split('.');
+        if (parts.length !== 4) return false;
+        return parts.every(p => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255 && (p.length === 1 || !p.startsWith('0')));
+      }
+
+      function isValidIpv6(ip) {
+        if (!ip || !ip.includes(':') || ip.includes(':::')) return false;
+        const halves = ip.split('::');
+        if (halves.length > 2) return false;
+        const parsePart = seg => {
+          if (!seg) return [];
+          const items = seg.split(':');
+          for (let i = 0; i < items.length; i++) {
+            const it = items[i];
+            if (i === items.length - 1 && it.includes('.') && isValidIpv4(it)) {
+              items[i] = '__v4__';
+            } else if (!/^[0-9a-fA-F]{1,4}$/.test(it)) {
+              return null;
+            }
+          }
+          return items;
+        };
+        const left = parsePart(halves[0]);
+        const right = halves.length === 2 ? parsePart(halves[1]) : [];
+        if (left === null || right === null) return false;
+        const countGroups = arr => arr.reduce((acc, it) => acc + (it === '__v4__' ? 2 : 1), 0);
+        const total = countGroups(left) + countGroups(right);
+        return halves.length === 2 ? total < 8 : total === 8;
+      }
+
+      function normalizeDirectIpInput(raw) {
+        let s = String(raw || '').trim();
+        if (!s) return { value: '', error: '' };
+        s = s.replace(/^-\s*/, '').trim();
+        const ruleMatch = /^IP-CIDR6?\s*,\s*([^,\s#]+)/i.exec(s);
+        if (ruleMatch) s = ruleMatch[1].trim();
+        s = s.replace(/^['"]|['"]$/g, '').trim();
+        if (s.startsWith('[')) {
+          const endIdx = s.indexOf(']');
+          if (endIdx > 1) {
+            const tail = s.slice(endIdx + 1).trim();
+            s = tail.startsWith('/') ? (s.slice(1, endIdx) + tail) : s.slice(1, endIdx);
+          }
+        }
+        let addr = s;
+        let prefix = null;
+        if (s.includes('/')) {
+          const slashParts = s.split('/');
+          if (slashParts.length !== 2 || !/^\d{1,3}$/.test(slashParts[1])) {
+            return { value: '', error: 'CIDR掩码格式无效' };
+          }
+          addr = slashParts[0].trim();
+          prefix = Number(slashParts[1]);
+        }
+        if (isValidIpv4(addr)) {
+          const p = prefix === null ? 32 : prefix;
+          if (p === 0) return { value: '', error: '禁止添加0.0.0.0/0全网段规则' };
+          if (p < 1 || p > 32) return { value: '', error: 'IPv4掩码必须在1–32之间' };
+          return { value: `${addr}/${p}`, family: 'v4', rule: `IP-CIDR,${addr}/${p},DIRECT,no-resolve`, error: '' };
+        }
+        if (isValidIpv6(addr)) {
+          const p = prefix === null ? 128 : prefix;
+          if (p === 0) return { value: '', error: '禁止添加::/0全网段规则' };
+          if (p < 1 || p > 128) return { value: '', error: 'IPv6掩码必须在1–128之间' };
+          const norm = addr.toLowerCase();
+          return { value: `${norm}/${p}`, family: 'v6', rule: `IP-CIDR6,${norm}/${p},DIRECT,no-resolve`, error: '' };
+        }
+        return { value: '', error: '请输入有效的IPv4/IPv6地址或CIDR网段' };
+      }
+
+      function formatDirectRuleDisplay(gid, value) {
+        if (gid === DR_IP_GROUP_ID) {
+          const isV6 = String(value || '').includes(':');
+          return `${isV6 ? 'IP-CIDR6' : 'IP-CIDR'},${value},DIRECT,no-resolve`;
+        }
+        return `DOMAIN-SUFFIX,${value}`;
+      }
 
       function normalizeRootDomain(raw) {
         let s = String(raw || '').trim();
@@ -3362,7 +3443,7 @@
       function getGroupIds() {
         const ids = Array.isArray(state.drData.all_groups) && state.drData.all_groups.length
           ? state.drData.all_groups
-          : ['cn_papers', 'en_papers', 'campus_common', 'custom'];
+          : ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips'];
         return ids;
       }
 
@@ -3402,7 +3483,7 @@
             custom_entries: Array.isArray(data.custom_entries) ? data.custom_entries : [],
             all_groups: Array.isArray(data.all_groups) && data.all_groups.length
               ? data.all_groups
-              : ['cn_papers', 'en_papers', 'campus_common', 'custom']
+              : ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips']
           };
           state.drLoaded = true;
           renderDirectRules();
@@ -3470,6 +3551,7 @@
       }
 
       function collectGroupDomains(gid) {
+        if (gid === DR_IP_GROUP_ID) return [];
         const info = getPresetInfo(gid);
         const list = info.domains.map(d => d.domain);
         (state.drData.custom_entries || []).forEach(e => {
@@ -3482,6 +3564,7 @@
         const all = [];
         const seen = new Set();
         getGroupIds().forEach(gid => {
+          if (gid === DR_IP_GROUP_ID) return;
           collectGroupDomains(gid).forEach(d => {
             if (!seen.has(d)) { seen.add(d); all.push(d); }
           });
@@ -3627,19 +3710,25 @@
 
         const info = getPresetInfo(activeCat);
         const isGroupOn = enabledSet.has(activeCat);
+        const isIpGroup = activeCat === DR_IP_GROUP_ID;
         const customInGroup = customEntries
           .map((entry, idx) => ({ entry, idx }))
           .filter(item => item.entry.group === activeCat);
 
         const customCards = customInGroup.map(({ entry, idx }) => {
           const isOn = entry.enabled !== false;
+          const isV6 = String(entry.domain || '').includes(':');
+          const tagHtml = isIpGroup
+            ? `<span class="ip-fam${isV6 ? ' v6' : ''}" style="margin-left:5px">${isV6 ? 'IPv6' : 'IPv4'}</span>`
+            : '<span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>';
+          const checkHtml = isIpGroup ? '' : renderDomainCheckBadge(entry.domain);
           return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
             <div style="min-width:0">
-              <div class="site-name">${escapeHtml(entry.label || entry.domain)} <span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span></div>
-              <div class="site-domain">DOMAIN-SUFFIX,${escapeHtml(entry.domain)}</div>
+              <div class="site-name">${escapeHtml(entry.label || entry.domain)}${tagHtml}</div>
+              <div class="site-domain">${escapeHtml(formatDirectRuleDisplay(activeCat, entry.domain))}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
-              ${renderDomainCheckBadge(entry.domain)}
+              ${checkHtml}
               <button class="switch${isOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isOn}" data-dr-toggle-custom="${idx}" aria-label="开关 ${escapeHtml(entry.domain)}"></button>
               <button class="btn sm danger" type="button" data-dr-del-custom="${idx}">删</button>
             </div>
@@ -3660,65 +3749,114 @@
           </div>`;
         }).join('');
 
-        const groupDomains = collectGroupDomains(activeCat);
-        const groupSummary = summarizeChecks(groupDomains);
-        const groupAvgHtml = groupSummary.avg !== null
-          ? `<span class="dr-lat ${latencyClass(groupSummary.avg)}">平均 ${groupSummary.avg}ms</span>`
-          : '';
-        const batchSummaryHtml = state.drChecking
-          ? '<span class="dr-mini-spin"></span><span>正在检测网站连通性与延迟…</span>'
-          : (groupSummary.checked
-            ? `<span class="dr-stat-ok">✓ 连通 ${groupSummary.ok}</span><span class="dr-stat-fail">✕ 失败 ${groupSummary.fail}</span>${groupAvgHtml}`
-            : `<span class="v-sub" style="margin:0">本组共 ${groupSummary.total} 个网站 · 点击右侧按钮批量检测连通性与延迟</span>`);
+        let quickV6Html = '';
+        if (isIpGroup) {
+          const existingIps = new Set(customInGroup.map(item => String(item.entry.domain || '').toLowerCase()));
+          const serverV6s = [];
+          const seenV6 = new Set();
+          (state.availableIps || []).forEach(item => {
+            const ip = typeof item === 'string' ? item : (item && item.ip ? String(item.ip) : '');
+            if (ip && ip.includes(':') && !seenV6.has(ip.toLowerCase())) {
+              seenV6.add(ip.toLowerCase());
+              serverV6s.push(ip);
+            }
+          });
+          if (serverV6s.length) {
+            const chips = serverV6s.map(ip => {
+              const cidr = `${ip.toLowerCase()}/128`;
+              const added = existingIps.has(cidr);
+              return `<button class="preset-chip" type="button" data-dr-quick-v6="${escapeHtml(ip)}" ${added ? 'disabled' : ''}>${added ? '✓ 已添加 ' : '＋ 本机IPv6 '}${escapeHtml(ip)}</button>`;
+            }).join('');
+            quickV6Html = `<div class="preset-row" style="align-items:center"><span class="v-sub" style="font-size:11px;margin-right:2px">快捷填入本机公网IPv6（放行SSH与后台）：</span>${chips}</div>`;
+          }
+        }
+
+        let batchBarHtml = '';
+        if (!isIpGroup) {
+          const groupDomains = collectGroupDomains(activeCat);
+          const groupSummary = summarizeChecks(groupDomains);
+          const groupAvgHtml = groupSummary.avg !== null
+            ? `<span class="dr-lat ${latencyClass(groupSummary.avg)}">平均 ${groupSummary.avg}ms</span>`
+            : '';
+          const batchSummaryHtml = state.drChecking
+            ? '<span class="dr-mini-spin"></span><span>正在检测网站连通性与延迟…</span>'
+            : (groupSummary.checked
+              ? `<span class="dr-stat-ok">✓ 连通 ${groupSummary.ok}</span><span class="dr-stat-fail">✕ 失败 ${groupSummary.fail}</span>${groupAvgHtml}`
+              : `<span class="v-sub" style="margin:0">本组共 ${groupSummary.total} 个网站 · 点击右侧按钮批量检测连通性与延迟</span>`);
+          batchBarHtml = `<div class="dr-batch-bar">
+            <div class="dr-batch-stats">${batchSummaryHtml}</div>
+            <button class="btn sm" type="button" id="dr-check-group-btn" ${state.drChecking || !groupDomains.length ? 'disabled' : ''}>${state.drChecking ? '检测中…' : '批量检测本组'}</button>
+          </div>`;
+        }
+
+        const inputPlaceholder = isIpGroup
+          ? '输入IPv4/IPv6地址或CIDR网段，如 2607:xxxx::1 或 202.118.0.0/19'
+          : `粘贴网址或域名添加到「${escapeHtml(info.title)}」，如 https://lib.neu.edu.cn/path`;
+        const defaultPreview = isIpGroup
+          ? '支持单个IPv4/IPv6（自动补/32或/128）、CIDR网段或Clash规则行，自动附加no-resolve并禁止0.0.0.0/0与::/0'
+          : '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）';
+        const emptyHint = isIpGroup
+          ? '暂无IP直连规则，在上方输入IP/网段或点击本机IPv6快捷按钮即可添加'
+          : '暂无网站，在上方输入网址或域名即可添加';
 
         rulesDetail.innerHTML = `
           <div class="rules-detail-head">
             <div>
               <strong style="font-size:16px">${escapeHtml(info.title)}</strong>
-              <div class="v-sub">${escapeHtml(info.desc)} · 可单独开关任意网站，或直接向本组新增网站</div>
+              <div class="v-sub">${escapeHtml(info.desc)}${isIpGroup ? '' : ' · 可单独开关任意网站，或直接向本组新增网站'}</div>
             </div>
             <span class="badge${isGroupOn ? ' good' : ''}">${isGroupOn ? '本组生效中' : '本组已关闭'}</span>
           </div>
           <div class="add-bar">
-            <input class="input" id="dr-new-domain" placeholder="粘贴网址或域名添加到「${escapeHtml(info.title)}」，如 https://lib.neu.edu.cn/path" autocomplete="off">
+            <input class="input" id="dr-new-domain" placeholder="${inputPlaceholder}" autocomplete="off">
             <input class="input" id="dr-new-label" maxlength="64" placeholder="备注名（可选）" autocomplete="off">
             <button class="btn primary" type="button" id="dr-add-btn">＋ 添加到此分组</button>
           </div>
-          <div class="add-preview" id="dr-add-preview">自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）</div>
-          <div class="dr-batch-bar">
-            <div class="dr-batch-stats">${batchSummaryHtml}</div>
-            <button class="btn sm" type="button" id="dr-check-group-btn" ${state.drChecking || !groupDomains.length ? 'disabled' : ''}>${state.drChecking ? '检测中…' : '批量检测本组'}</button>
-          </div>
-          <div class="site-list">${customCards}${presetCards || (!customCards ? '<div class="v-sub" style="grid-column:1 / -1">暂无网站，在上方输入网址或域名即可添加</div>' : '')}</div>`;
+          <div class="add-preview" id="dr-add-preview">${defaultPreview}</div>
+          ${quickV6Html}
+          ${batchBarHtml}
+          <div class="site-list">${customCards}${presetCards || (!customCards ? `<div class="v-sub" style="grid-column:1 / -1">${emptyHint}</div>` : '')}</div>`;
       }
 
       async function addDirectRuleFromBar() {
         const domainInput = $('#dr-new-domain');
         const labelInput = $('#dr-new-label');
         if (!domainInput) return;
-        const domain = normalizeRootDomain(domainInput.value);
-        if (!domain) {
-          toast('请输入有效的域名或网址', true);
-          domainInput.focus();
-          return;
-        }
         const gid = state.drActiveCat;
+        const isIpGroup = gid === DR_IP_GROUP_ID;
+        let value = '';
+        if (isIpGroup) {
+          const parsed = normalizeDirectIpInput(domainInput.value);
+          if (!parsed.value) {
+            toast(parsed.error || '请输入有效的IPv4/IPv6地址或CIDR网段', true);
+            domainInput.focus();
+            return;
+          }
+          value = parsed.value;
+        } else {
+          value = normalizeRootDomain(domainInput.value);
+          if (!value) {
+            toast('请输入有效的域名或网址', true);
+            domainInput.focus();
+            return;
+          }
+        }
         const info = getPresetInfo(gid);
-        if (info.domains.some(d => d.domain === domain)) {
-          toast(`${domain} 已在本组内置名单中`, true);
+        if (info.domains.some(d => d.domain === value)) {
+          toast(`${value} 已在本组内置名单中`, true);
           return;
         }
-        if ((state.drData.custom_entries || []).some(e => e.group === gid && e.domain === domain)) {
-          toast(`${domain} 已存在于本组`, true);
+        if ((state.drData.custom_entries || []).some(e => e.group === gid && e.domain.toLowerCase() === value.toLowerCase())) {
+          toast(`${value} 已存在于本组`, true);
           return;
         }
-        const label = (labelInput ? labelInput.value.trim() : '') || domain;
-        const nextEntries = [{ group: gid, domain, label, enabled: true }, ...(state.drData.custom_entries || [])];
+        const label = (labelInput ? labelInput.value.trim() : '') || value;
+        const nextEntries = [{ group: gid, domain: value, label, enabled: true }, ...(state.drData.custom_entries || [])];
         const ok = await saveDirectRules({
           enabled_groups: state.drData.enabled_groups,
           disabled_domains: state.drData.disabled_domains,
           custom_entries: nextEntries
-        }, `已添加 DOMAIN-SUFFIX,${domain}`);
+        }, `已添加 ${formatDirectRuleDisplay(gid, value)}`);
         if (ok && $('#dr-new-domain')) {
           $('#dr-new-domain').value = '';
           if ($('#dr-new-label')) $('#dr-new-label').value = '';
@@ -3769,9 +3907,23 @@
         const preview = $('#dr-add-preview');
         if (!preview) return;
         const raw = e.target.value.trim();
+        const isIpGroup = state.drActiveCat === DR_IP_GROUP_ID;
         if (!raw) {
           preview.className = 'add-preview';
-          preview.textContent = '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）';
+          preview.textContent = isIpGroup
+            ? '支持单个IPv4/IPv6（自动补/32或/128）、CIDR网段或Clash规则行，自动附加no-resolve并禁止0.0.0.0/0与::/0'
+            : '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）';
+          return;
+        }
+        if (isIpGroup) {
+          const parsed = normalizeDirectIpInput(raw);
+          if (parsed.value) {
+            preview.className = 'add-preview ok';
+            preview.textContent = `将添加：${parsed.rule}`;
+          } else {
+            preview.className = 'add-preview err';
+            preview.textContent = parsed.error || '请输入有效的IPv4/IPv6地址或CIDR网段';
+          }
           return;
         }
         const dom = normalizeRootDomain(raw);
@@ -3796,6 +3948,28 @@
         if (!btn) return;
         if (btn.id === 'dr-add-btn') {
           await addDirectRuleFromBar();
+          return;
+        }
+        if (btn.dataset.drQuickV6) {
+          const rawIp = btn.dataset.drQuickV6;
+          const parsed = normalizeDirectIpInput(rawIp);
+          if (!parsed.value) {
+            toast(parsed.error || '无效的IPv6地址', true);
+            return;
+          }
+          if ((state.drData.custom_entries || []).some(e => e.group === DR_IP_GROUP_ID && e.domain.toLowerCase() === parsed.value.toLowerCase())) {
+            toast(`${parsed.value} 已存在于IP直连分组`, true);
+            return;
+          }
+          const nextEntries = [
+            { group: DR_IP_GROUP_ID, domain: parsed.value, label: '本机服务器IPv6', enabled: true },
+            ...(state.drData.custom_entries || [])
+          ];
+          await saveDirectRules({
+            enabled_groups: state.drData.enabled_groups,
+            disabled_domains: state.drData.disabled_domains,
+            custom_entries: nextEntries
+          }, `已添加 ${parsed.rule}`);
           return;
         }
         if (btn.id === 'dr-check-group-btn') {
@@ -3887,7 +4061,8 @@
         cn_papers: 'cn_papers', '中文论文库': 'cn_papers', '中文论文': 'cn_papers',
         en_papers: 'en_papers', '英文论文库': 'en_papers', '英文论文': 'en_papers',
         campus_common: 'campus_common', '教育网 edu.cn': 'campus_common', '教育网edu.cn': 'campus_common', '教育网': 'campus_common', '校园网': 'campus_common',
-        custom: 'custom', '自定义直连网站': 'custom', '自定义直连': 'custom', '自定义': 'custom'
+        custom: 'custom', '自定义直连网站': 'custom', '自定义直连': 'custom', '自定义': 'custom',
+        direct_ips: 'direct_ips', 'ip直连': 'direct_ips', 'ip': 'direct_ips', 'cidr': 'direct_ips'
       };
 
       function resolveGroupId(raw) {
@@ -3977,7 +4152,8 @@
           '中文论文库,https://www.cnki.net,中国知网,1',
           '英文论文库,https://ieeexplore.ieee.org/document/123,IEEE Xplore,1',
           '教育网 edu.cn,edu.cn,中国教育科研网,1',
-          '自定义直连网站,https://lib.neu.edu.cn,东北大学图书馆,1'
+          '自定义直连网站,https://lib.neu.edu.cn,东北大学图书馆,1',
+          'IP直连,202.118.0.0/19,东北大学校园网段,1'
         ];
         const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
         const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
@@ -4063,7 +4239,8 @@
                 }
               } else if (cols.length === 2) {
                 const g0 = resolveGroupId(cols[0]);
-                if (g0 && normalizeRootDomain(cols[1])) {
+                const validCol1 = g0 === DR_IP_GROUP_ID ? Boolean(normalizeDirectIpInput(cols[1]).value) : Boolean(normalizeRootDomain(cols[1]));
+                if (g0 && validCol1) {
                   rawRecords.push({ group: g0, domain: cols[1], label: '', enabled: true });
                 } else {
                   rawRecords.push({ group: fallbackGid, domain: cols[0], label: cols[1] || '', enabled: true });
@@ -4076,6 +4253,11 @@
             text.split(/\r?\n/).forEach(line => {
               const trimmed = line.trim();
               if (!trimmed || trimmed.startsWith('#') || /^payload\s*:/i.test(trimmed)) return;
+              const ipm = /IP-CIDR6?\s*,\s*([^,\s#]+)/i.exec(trimmed);
+              if (ipm) {
+                rawRecords.push({ group: DR_IP_GROUP_ID, domain: ipm[1], label: '', enabled: true });
+                return;
+              }
               const m = /DOMAIN(?:-SUFFIX)?\s*,\s*([^,\s#]+)/i.exec(trimmed);
               rawRecords.push({ group: fallbackGid, domain: m ? m[1] : trimmed, label: '', enabled: true });
             });
@@ -4108,8 +4290,10 @@
           const touchedGroups = new Set();
 
           for (const rec of rawRecords) {
-            const dom = normalizeRootDomain(rec.domain);
             const gid = validGroupSet.has(rec.group) ? rec.group : fallbackGid;
+            const dom = gid === DR_IP_GROUP_ID
+              ? normalizeDirectIpInput(rec.domain).value
+              : normalizeRootDomain(rec.domain);
             if (!dom) { skippedCount++; continue; }
             touchedGroups.add(gid);
             if (presetMap[gid] && presetMap[gid].has(dom)) {
