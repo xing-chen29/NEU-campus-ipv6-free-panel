@@ -117,7 +117,15 @@ IFACE_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 DIRECT_RULES_META_KEY = "direct_rules_json"
 DIRECT_IP_GROUP_ID = "direct_ips"
-DIRECT_RULE_GROUP_IDS = ("cn_papers", "en_papers", "campus_common", "custom", DIRECT_IP_GROUP_ID)
+DIRECT_CN_IPV6_GROUP_ID = "cn_ipv6"
+DIRECT_RULE_GROUP_IDS = (
+    "cn_papers",
+    "en_papers",
+    "campus_common",
+    "custom",
+    DIRECT_IP_GROUP_ID,
+    DIRECT_CN_IPV6_GROUP_ID,
+)
 DEFAULT_USER_DIRECT_RULE_GROUPS_JSON = json.dumps(
     list(DIRECT_RULE_GROUP_IDS), separators=(",", ":")
 )
@@ -181,6 +189,29 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
         "id": "direct_ips",
         "name": "IP直连",
         "domains": [],
+    },
+    "cn_ipv6": {
+        "id": "cn_ipv6",
+        "name": "国内IPv6直连",
+        "domains": [
+            {"domain": "bilivideo.com", "label": "B站视频CDN"},
+            {"domain": "hdslb.com", "label": "B站图片与静态CDN"},
+            {"domain": "zhihu.com", "label": "知乎"},
+            {"domain": "zhimg.com", "label": "知乎图片CDN"},
+            {"domain": "taobao.com", "label": "淘宝"},
+            {"domain": "tmall.com", "label": "天猫"},
+            {"domain": "alicdn.com", "label": "阿里CDN"},
+            {"domain": "jd.com", "label": "京东"},
+            {"domain": "360buyimg.com", "label": "京东图片CDN"},
+            {"domain": "weibo.com", "label": "微博"},
+            {"domain": "sinaimg.cn", "label": "微博图床CDN"},
+            {"domain": "163.com", "label": "网易 / 网易云音乐"},
+            {"domain": "126.net", "label": "网易静态CDN"},
+            {"domain": "douyin.com", "label": "抖音"},
+            {"domain": "xiaohongshu.com", "label": "小红书"},
+            {"domain": "iqiyi.com", "label": "爱奇艺"},
+            {"domain": "youku.com", "label": "优酷"},
+        ],
     },
 }
 MULTI_PART_PUBLIC_SUFFIXES = frozenset({
@@ -264,7 +295,7 @@ def connect() -> sqlite3.Connection:
             note TEXT NOT NULL DEFAULT '',
             expires_at TEXT NOT NULL DEFAULT '',
             sub_mode TEXT NOT NULL DEFAULT 'campus' CHECK (sub_mode IN ('campus', 'normal')),
-            direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom","direct_ips"]',
+            direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom","direct_ips","cn_ipv6"]',
             assigned_ips TEXT NOT NULL DEFAULT '[]',
             down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0),
             up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0),
@@ -408,6 +439,19 @@ def connect() -> sqlite3.Connection:
                 )
         conn.execute(
             "INSERT OR REPLACE INTO meta(key,value) VALUES ('direct_ips_group_migrated','1')"
+        )
+    if conn.execute("SELECT 1 FROM meta WHERE key='cn_ipv6_group_migrated'").fetchone() is None:
+        legacy_base = {"cn_papers", "en_papers", "campus_common", "custom"}
+        for urow in conn.execute("SELECT id, direct_rule_groups FROM users").fetchall():
+            cur_groups = parse_user_direct_rule_groups(urow["direct_rule_groups"])
+            if legacy_base.issubset(set(cur_groups)) and DIRECT_CN_IPV6_GROUP_ID not in cur_groups:
+                cur_groups.append(DIRECT_CN_IPV6_GROUP_ID)
+                conn.execute(
+                    "UPDATE users SET direct_rule_groups=? WHERE id=?",
+                    (json.dumps(cur_groups, separators=(",", ":")), urow["id"]),
+                )
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES ('cn_ipv6_group_migrated','1')"
         )
     cycle_id = current_billing_cycle(conn)
     existing_cycle = conn.execute(
@@ -1194,15 +1238,22 @@ def _is_public_ip(ip_str: str) -> bool:
     )
 
 
-def _probe_host_tcp_tls(host: str, timeout: float = 2.5) -> tuple[bool, int | None, str]:
+def _probe_host_tcp_tls(
+    host: str, timeout: float = 2.5, *, ipv6_only: bool = False
+) -> tuple[bool, int | None, str]:
+    family_filter = socket.AF_INET6 if ipv6_only else socket.AF_UNSPEC
     try:
-        addr_infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        addr_infos = socket.getaddrinfo(
+            host, None, family=family_filter, proto=socket.IPPROTO_TCP
+        )
     except (socket.gaierror, OSError):
-        return False, None, "DNS 解析失败"
+        return False, None, "无IPv6(AAAA)记录" if ipv6_only else "DNS 解析失败"
 
     targets: list[tuple[int, str]] = []
     seen_ips: set[str] = set()
     for family, _socktype, _proto, _canon, sockaddr in addr_infos:
+        if ipv6_only and family != socket.AF_INET6:
+            continue
         ip_str = sockaddr[0]
         if ip_str in seen_ips:
             continue
@@ -1211,7 +1262,7 @@ def _probe_host_tcp_tls(host: str, timeout: float = 2.5) -> tuple[bool, int | No
             targets.append((family, ip_str))
 
     if not targets:
-        return False, None, "已拦截非公网 IP"
+        return False, None, "无公网IPv6地址" if ipv6_only else "已拦截非公网 IP"
 
     ssl_ctx = ssl.create_default_context()
     last_err = "连接超时或被拒绝"
@@ -1243,7 +1294,9 @@ def _probe_host_tcp_tls(host: str, timeout: float = 2.5) -> tuple[bool, int | No
     return False, None, last_err
 
 
-def check_direct_domain(domain: str, timeout: float = 2.5) -> dict[str, object]:
+def check_direct_domain(
+    domain: str, timeout: float = 2.5, *, ipv6_only: bool = False
+) -> dict[str, object]:
     normalized = normalize_direct_domain(domain)
     if normalized in MULTI_PART_PUBLIC_SUFFIXES:
         return {
@@ -1253,24 +1306,27 @@ def check_direct_domain(domain: str, timeout: float = 2.5) -> dict[str, object]:
             "status": "suffix",
             "message": "公共后缀规则",
         }
-    ok, latency_ms, err = _probe_host_tcp_tls(normalized, timeout=timeout)
+    probe_kwargs = {"ipv6_only": True} if ipv6_only else {}
+    ok, latency_ms, err = _probe_host_tcp_tls(normalized, timeout=timeout, **probe_kwargs)
     if ok:
         return {
             "domain": normalized,
             "ok": True,
             "latency_ms": latency_ms,
             "status": "ok",
-            "message": "",
+            "message": "IPv6连通" if ipv6_only else "",
         }
     if not normalized.startswith("www."):
-        ok2, latency2, err2 = _probe_host_tcp_tls(f"www.{normalized}", timeout=timeout)
+        ok2, latency2, err2 = _probe_host_tcp_tls(
+            f"www.{normalized}", timeout=timeout, **probe_kwargs
+        )
         if ok2:
             return {
                 "domain": normalized,
                 "ok": True,
                 "latency_ms": latency2,
                 "status": "ok",
-                "message": "",
+                "message": "IPv6连通" if ipv6_only else "",
             }
         err = err2 or err
     return {
@@ -1278,11 +1334,13 @@ def check_direct_domain(domain: str, timeout: float = 2.5) -> dict[str, object]:
         "ok": False,
         "latency_ms": None,
         "status": "fail",
-        "message": err or "无法连接",
+        "message": err or ("IPv6无法连接" if ipv6_only else "无法连接"),
     }
 
 
-def check_direct_domains(domains: list[str], timeout: float = 2.5) -> dict[str, object]:
+def check_direct_domains(
+    domains: list[str], timeout: float = 2.5, *, ipv6_only: bool = False
+) -> dict[str, object]:
     unique_domains: list[str] = []
     seen: set[str] = set()
     for raw in domains:
@@ -1303,7 +1361,10 @@ def check_direct_domains(domains: list[str], timeout: float = 2.5) -> dict[str, 
     results_map: dict[str, dict[str, object]] = {}
     workers = min(10, len(unique_domains))
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = {pool.submit(check_direct_domain, d, timeout): d for d in unique_domains}
+        futures = {
+            pool.submit(check_direct_domain, d, timeout, ipv6_only=ipv6_only): d
+            for d in unique_domains
+        }
         for fut in concurrent.futures.as_completed(futures):
             d = futures[fut]
             try:
@@ -1416,7 +1477,7 @@ def user_effective_direct_domains(
     disabled_domains = set(config["disabled_domains"])
     domains: set[str] = set()
     for gid in active_groups:
-        if gid == DIRECT_IP_GROUP_ID:
+        if gid in (DIRECT_IP_GROUP_ID, DIRECT_CN_IPV6_GROUP_ID):
             continue
         preset = DIRECT_RULE_PRESETS.get(gid)
         if not preset:
@@ -1429,8 +1490,39 @@ def user_effective_direct_domains(
         if (
             entry["enabled"]
             and entry["group"] in active_groups
-            and entry["group"] != DIRECT_IP_GROUP_ID
+            and entry["group"] not in (DIRECT_IP_GROUP_ID, DIRECT_CN_IPV6_GROUP_ID)
         ):
+            domains.add(entry["domain"])
+    return sorted(domains)
+
+
+def user_effective_cn_ipv6_domains(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    cfg: dict[str, object] | None = None,
+) -> list[str]:
+    config = load_direct_rules_config(conn) if cfg is None else cfg
+    global_enabled = set(config["enabled_groups"])
+    if DIRECT_CN_IPV6_GROUP_ID not in global_enabled:
+        return []
+    user_groups_raw = (
+        row["direct_rule_groups"]
+        if "direct_rule_groups" in row.keys()
+        else DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
+    )
+    user_enabled = set(parse_user_direct_rule_groups(user_groups_raw))
+    if DIRECT_CN_IPV6_GROUP_ID not in user_enabled:
+        return []
+    disabled_domains = set(config["disabled_domains"])
+    domains: set[str] = set()
+    preset = DIRECT_RULE_PRESETS.get(DIRECT_CN_IPV6_GROUP_ID)
+    if preset:
+        for item in preset["domains"]:
+            dom = item["domain"]
+            if dom not in disabled_domains:
+                domains.add(dom)
+    for entry in config["custom_entries"]:
+        if entry["enabled"] and entry["group"] == DIRECT_CN_IPV6_GROUP_ID:
             domains.add(entry["domain"])
     return sorted(domains)
 
@@ -2145,6 +2237,83 @@ def inline_direct_rules(
     return config
 
 
+def inline_cn_ipv6_rules(config: str, domains: list[str]) -> str:
+    """Idempotently inject or strip IPv6-only domestic direct outbound, group, and rules (campus mode)."""
+    proxy_name = "🆓 纯IPv6直连"
+    group_name = "🇨🇳 国内IPv6直连"
+    config = re.sub(
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🆓 纯IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🇨🇳 国内IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*DOMAIN-SUFFIX,[^,\s]+,🇨🇳 国内IPv6直连[ \t]*\n?",
+        "",
+        config,
+    )
+    if not domains:
+        return config
+
+    v6_proxy_block = (
+        f"  - name: {yaml_quote(proxy_name)}\n"
+        "    type: direct\n"
+        "    ip-version: ipv6\n"
+        "    udp: true\n"
+    )
+    config, _ = re.subn(
+        r"(?m)^proxies:[ \t]*$",
+        f"proxies:\n{v6_proxy_block.rstrip()}",
+        config,
+        count=1,
+    )
+    v6_group_block = (
+        f"  - name: {yaml_quote(group_name)}\n"
+        "    type: select\n"
+        f"    proxies: [{yaml_quote(proxy_name)}, '🆓 免流节点']\n"
+    )
+    config, _ = re.subn(
+        r"(?m)^proxy-groups:[ \t]*$",
+        f"proxy-groups:\n{v6_group_block.rstrip()}",
+        config,
+        count=1,
+    )
+    rule_block = "\n".join(f"  - DOMAIN-SUFFIX,{dom},{group_name}" for dom in domains)
+    if re.search(r"(?m)^[ \t]*-[ \t]*RULE-SET,night-cn-direct,DIRECT[ \t]*$", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*RULE-SET,night-cn-direct,DIRECT[ \t]*)$",
+            lambda m: f"{m.group(1)}\n{rule_block}",
+            config,
+            count=1,
+        )
+    elif re.search(r"(?m)^[ \t]*-[ \t]*PROCESS-NAME,QQ\.exe,", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*PROCESS-NAME,QQ\.exe,)",
+            lambda m: f"{rule_block}\n{m.group(1)}",
+            config,
+            count=1,
+        )
+    elif re.search(r"(?m)^[ \t]*-[ \t]*MATCH,", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*MATCH,)",
+            lambda m: f"{rule_block}\n{m.group(1)}",
+            config,
+            count=1,
+        )
+    else:
+        config, _ = re.subn(
+            r"(?m)^rules:[ \t]*$",
+            lambda _m: f"rules:\n{rule_block}",
+            config,
+            count=1,
+        )
+    return config
+
+
 def render_subscriptions(conn: sqlite3.Connection) -> None:
     template_path = SUBSCRIBE_DIR / "clash-campus-free"
     if not template_path.exists():
@@ -2187,6 +2356,12 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
         direct_domains = user_effective_direct_domains(conn, row, direct_rules_cfg)
         direct_ips = user_effective_direct_ips(conn, row, direct_rules_cfg)
         config = inline_direct_rules(config, direct_domains, direct_ips)
+        cn_ipv6_domains = (
+            []
+            if sub_mode == "normal"
+            else user_effective_cn_ipv6_domains(conn, row, direct_rules_cfg)
+        )
+        config = inline_cn_ipv6_rules(config, cn_ipv6_domains)
         config = add_usage_proxy_group(config, row, everyone, monthly_quota)
         proxies = "proxies:\n" + "\n".join(user_proxy_lines(row, everyone)) + "\n"
         atomic_write(user_dir / "clash-campus-free", config)
@@ -3939,9 +4114,10 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             domains = data.get("domains")
             if not isinstance(domains, list):
                 raise WebRequestError(400, "domains 必须是字符串列表。")
+            ipv6_only = bool(data.get("ipv6_only", False))
             with self._admin_readonly_connection():
                 pass
-            payload = check_direct_domains(domains)
+            payload = check_direct_domains(domains, ipv6_only=ipv6_only)
             self._send_json(200, payload)
             return
 

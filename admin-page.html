@@ -3328,12 +3328,14 @@
       ]);
 
       const DR_IP_GROUP_ID = 'direct_ips';
+      const DR_CN_IPV6_GROUP_ID = 'cn_ipv6';
       const DR_GROUP_META = {
         cn_papers: { title: '中文论文库', desc: '知网 / 万方 / 维普 / 超星等' },
         en_papers: { title: '英文论文库', desc: 'IEEE / Elsevier / Springer / Nature 等' },
         campus_common: { title: '教育网 edu.cn', desc: '全国高校及科研院所域名' },
         custom: { title: '自定义直连网站', desc: '手动添加的其他论文或校园站点' },
-        direct_ips: { title: 'IP直连', desc: '单个IPv4/IPv6或CIDR网段（自动附加no-resolve，不参与网页测速）' }
+        direct_ips: { title: 'IP直连', desc: '单个IPv4/IPv6或CIDR网段（自动附加no-resolve，不参与网页测速）' },
+        cn_ipv6: { title: '国内IPv6直连', desc: '仅校园免流模式生效 · 强制纯IPv6直连（绝不走校园网付费IPv4），客户端可在「🇨🇳 国内IPv6直连」组一键切回节点' }
       };
 
       function isValidIpv4(ip) {
@@ -3564,7 +3566,7 @@
         const all = [];
         const seen = new Set();
         getGroupIds().forEach(gid => {
-          if (gid === DR_IP_GROUP_ID) return;
+          if (gid === DR_IP_GROUP_ID || gid === DR_CN_IPV6_GROUP_ID) return;
           collectGroupDomains(gid).forEach(d => {
             if (!seen.has(d)) { seen.add(d); all.push(d); }
           });
@@ -3590,7 +3592,7 @@
         return { total: domains.length, checked, ok, fail, avg };
       }
 
-      async function runDirectDomainCheck(domains, label) {
+      async function runDirectDomainCheck(domains, label, ipv6Only = false) {
         if (state.drChecking) return;
         if (!domains.length) {
           toast('当前没有可检测的网站', true);
@@ -3601,7 +3603,7 @@
         try {
           const data = await request('/direct-rules/check', {
             method: 'POST',
-            body: JSON.stringify({ domains })
+            body: JSON.stringify({ domains, ipv6_only: Boolean(ipv6Only) })
           });
           (data.results || []).forEach(item => {
             if (item && item.domain) state.drChecks[item.domain] = item;
@@ -3711,6 +3713,7 @@
         const info = getPresetInfo(activeCat);
         const isGroupOn = enabledSet.has(activeCat);
         const isIpGroup = activeCat === DR_IP_GROUP_ID;
+        const isCnV6Group = activeCat === DR_CN_IPV6_GROUP_ID;
         const customInGroup = customEntries
           .map((entry, idx) => ({ entry, idx }))
           .filter(item => item.entry.group === activeCat);
@@ -3722,10 +3725,13 @@
             ? `<span class="ip-fam${isV6 ? ' v6' : ''}" style="margin-left:5px">${isV6 ? 'IPv6' : 'IPv4'}</span>`
             : '<span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>';
           const checkHtml = isIpGroup ? '' : renderDomainCheckBadge(entry.domain);
+          const ruleDisp = isCnV6Group
+            ? `DOMAIN-SUFFIX,${entry.domain},🇨🇳 国内IPv6直连`
+            : formatDirectRuleDisplay(activeCat, entry.domain);
           return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
             <div style="min-width:0">
               <div class="site-name">${escapeHtml(entry.label || entry.domain)}${tagHtml}</div>
-              <div class="site-domain">${escapeHtml(formatDirectRuleDisplay(activeCat, entry.domain))}</div>
+              <div class="site-domain">${escapeHtml(ruleDisp)}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
               ${checkHtml}
@@ -3737,10 +3743,13 @@
 
         const presetCards = info.domains.map(item => {
           const isOn = !disabledSet.has(item.domain);
+          const ruleDisp = isCnV6Group
+            ? `DOMAIN-SUFFIX,${item.domain},🇨🇳 国内IPv6直连`
+            : `DOMAIN-SUFFIX,${item.domain}`;
           return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
             <div style="min-width:0">
               <div class="site-name">${escapeHtml(item.label || item.domain)}</div>
-              <div class="site-domain">DOMAIN-SUFFIX,${escapeHtml(item.domain)}</div>
+              <div class="site-domain">${escapeHtml(ruleDisp)}</div>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
               ${renderDomainCheckBadge(item.domain)}
@@ -3779,13 +3788,13 @@
             ? `<span class="dr-lat ${latencyClass(groupSummary.avg)}">平均 ${groupSummary.avg}ms</span>`
             : '';
           const batchSummaryHtml = state.drChecking
-            ? '<span class="dr-mini-spin"></span><span>正在检测网站连通性与延迟…</span>'
+            ? `<span class="dr-mini-spin"></span><span>${isCnV6Group ? '正在检测IPv6(AAAA)连通性与延迟…' : '正在检测网站连通性与延迟…'}</span>`
             : (groupSummary.checked
               ? `<span class="dr-stat-ok">✓ 连通 ${groupSummary.ok}</span><span class="dr-stat-fail">✕ 失败 ${groupSummary.fail}</span>${groupAvgHtml}`
-              : `<span class="v-sub" style="margin:0">本组共 ${groupSummary.total} 个网站 · 点击右侧按钮批量检测连通性与延迟</span>`);
+              : `<span class="v-sub" style="margin:0">${isCnV6Group ? `本组共 ${groupSummary.total} 个网站 · 点击右侧按钮专门检测IPv6(AAAA)可用性（防止加入纯IPv4站）` : `本组共 ${groupSummary.total} 个网站 · 点击右侧按钮批量检测连通性与延迟`}</span>`);
           batchBarHtml = `<div class="dr-batch-bar">
             <div class="dr-batch-stats">${batchSummaryHtml}</div>
-            <button class="btn sm" type="button" id="dr-check-group-btn" ${state.drChecking || !groupDomains.length ? 'disabled' : ''}>${state.drChecking ? '检测中…' : '批量检测本组'}</button>
+            <button class="btn sm" type="button" id="dr-check-group-btn" ${state.drChecking || !groupDomains.length ? 'disabled' : ''}>${state.drChecking ? '检测中…' : (isCnV6Group ? '批量检测本组IPv6' : '批量检测本组')}</button>
           </div>`;
         }
 
@@ -3974,7 +3983,12 @@
         }
         if (btn.id === 'dr-check-group-btn') {
           const info = getPresetInfo(state.drActiveCat);
-          await runDirectDomainCheck(collectGroupDomains(state.drActiveCat), `「${info.title}」检测`);
+          const ipv6Only = state.drActiveCat === DR_CN_IPV6_GROUP_ID;
+          await runDirectDomainCheck(
+            collectGroupDomains(state.drActiveCat),
+            `「${info.title}」${ipv6Only ? 'IPv6检测' : '检测'}`,
+            ipv6Only
+          );
           return;
         }
         if (btn.dataset.drTogglePreset) {
@@ -4062,7 +4076,8 @@
         en_papers: 'en_papers', '英文论文库': 'en_papers', '英文论文': 'en_papers',
         campus_common: 'campus_common', '教育网 edu.cn': 'campus_common', '教育网edu.cn': 'campus_common', '教育网': 'campus_common', '校园网': 'campus_common',
         custom: 'custom', '自定义直连网站': 'custom', '自定义直连': 'custom', '自定义': 'custom',
-        direct_ips: 'direct_ips', 'ip直连': 'direct_ips', 'ip': 'direct_ips', 'cidr': 'direct_ips'
+        direct_ips: 'direct_ips', 'ip直连': 'direct_ips', 'ip': 'direct_ips', 'cidr': 'direct_ips',
+        cn_ipv6: 'cn_ipv6', '国内ipv6直连': 'cn_ipv6', '国内ipv6': 'cn_ipv6', 'ipv6直连': 'cn_ipv6'
       };
 
       function resolveGroupId(raw) {
