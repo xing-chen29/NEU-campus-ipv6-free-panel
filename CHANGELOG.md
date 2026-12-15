@@ -2,6 +2,19 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [v1.1.0] — 2026-12-15
+
+### Direct Rules — IP / CIDR Direct Group (`direct_ips`)
+- **New `IP直连` Group (`direct_ips`, default globally OFF)**: Added a 5th direct-rule group supporting single IPv4/IPv6 addresses (auto-normalized to `/32` or `/128`), CIDR subnets, bracketed IPv6, and Clash `IP-CIDR(6)` lines; automatically appends `no-resolve`, blocks catch-all `0.0.0.0/0` & `::/0`, skips 443/80 web connectivity checks, and supports unified CSV/JSON import & export.
+- **VPS Public IPv6 Quick-Add**: Displays「＋ 本机IPv6」chips below the `IP直连` input bar so admins can one-click allowlist their server's IPv6 addresses for SSH/SFTP and `/admin` direct access.
+- **Smooth DB Migration**: Added idempotent `direct_ips_group_migrated` migration so existing users inherit `direct_ips` in their allowed group list while keeping the global group switch OFF until enabled. Expanded `test_sb_user.py` to 31 unit tests.
+
+### Privacy & Subscription Mode Refinements
+- **Non-Admin Usage Privacy Isolation**: Restricted full-server totals and per-user usage entries in `📊 整体流量检测` and `Subscription-Userinfo` strictly to `admin`; non-admin unlimited users (`quota_bytes == 0`) now see only their own single usage entry.
+- **Mode Rename & Drawer Redesign**: Renamed `常规分流` / `常规代理` to `科学上网` across `admin-page.html`, `sb-user.py` RFC 5987 `Content-Disposition`, and `README.md`; grouped non-admin Manage Drawer & Create Dialog into 3 cards (`基础信息` / `配额管理` / `网络策略`), removed parenthetical clutter from labels/options in favor of bulleted muted notes, and streamlined priority labels to `普通` / `高级 ⚡`.
+- **Settings 2-Column Equal-Height Grid**: Refactored `#tab-settings` into a balanced 2-column equal-height card grid with bottom-pinned save bars.
+- **Operations Documentation**: Added campus native-IPv6 SSH anti-disconnect walkthrough (FinalShell + Clash Verge Rev), 3 direct-rule channels, zero-drop `sb-user collect` hot-update SOP, and subscription-refresh matrix in `README.md`.
+
 ## [2026-12-13] — Night Campus Free-Window Auto-Direct & Dual-Stack Overseas Routing (`v2.1.0-panel`)
 
 - **Global Night Free-Window Toggle (`night_free_*`)**: Added global settings (`night_free_enabled` default `0`, `night_free_start` default `00:00`, `night_free_end` default `05:00`, UTC+8, cross-midnight supported) via `PATCH /admin/api/server-quota` and `GET /admin/api/users`, plus the「夜间校园网免费时段直连」card with live status badge (`已关闭` / `待命中` / `🌙 生效中`) and quick time presets in `admin-page.html`.
