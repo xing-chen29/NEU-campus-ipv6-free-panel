@@ -147,7 +147,7 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
                     body = resp.read().decode("utf-8")
-                    self.assertIn("科学上网 (双栈择优)", body)
+                    self.assertIn("🌐 订阅模式: 科学上网", body)
                     self.assertNotIn("🆓 免流节点", body)
 
                 # legacy /clash-campus-free follows DB sub_mode='normal'
@@ -155,7 +155,7 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
                     body = resp.read().decode("utf-8")
-                    self.assertIn("科学上网 (双栈择优)", body)
+                    self.assertIn("🌐 订阅模式: 科学上网", body)
             finally:
                 server.shutdown()
                 server.server_close()

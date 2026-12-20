@@ -284,29 +284,45 @@ def user_proxy_lines(row: sqlite3.Row, everyone: list[sqlite3.Row]) -> list[str]
     return result
 
 
+def _fmt_compact_traffic(num_bytes: int) -> str:
+    """Format bytes compactly for Clash status cards (e.g. 0.0G, 11.0G, 300G, 4.00T)."""
+    value = max(0, int(num_bytes))
+    if value >= rt.TIB:
+        return f"{value / float(rt.TIB):.2f}T"
+    gb = value / float(rt.GIB)
+    if gb > 0 and abs(gb - round(gb)) < 0.05:
+        return f"{int(round(gb))}G"
+    return f"{gb:.1f}G"
+
+
 def usage_proxy_name(row: sqlite3.Row, server_quota: int, server_remaining: int) -> str:
-    """Return one display-only proxy name for one visible user's usage."""
-    role = "管理员" if row["is_admin"] else "用户"
-    if row["quota_bytes"] == 0:
-        used = row["upload_bytes"] + row["download_bytes"]
-        state = "已停用 " if not row["enabled"] else ""
-        return (
-            f"📊 {role} {row['username']} {state}已用{rt.fmt_traffic(used)} "
-            f"共享可用{rt.fmt_traffic(server_remaining)} 月上限{rt.fmt_traffic(server_quota)}"
-        )
-    return f"📊 {role} {rt.usage_status(row, compact=True)}"
+    """Return one concise display-only proxy name for one visible user's usage."""
+    used = int(row["upload_bytes"]) + int(row["download_bytes"])
+    quota = int(row["quota_bytes"])
+    used_str = _fmt_compact_traffic(used)
+    if row["is_admin"]:
+        suffix = " [停用]" if not row["enabled"] else ""
+        return f"👑 {row['username']}: {used_str}{suffix}"
+    if quota == 0:
+        suffix = " [停用]" if not row["enabled"] else ""
+        return f"👤 {row['username']}: {used_str} (共享){suffix}"
+    tags: list[str] = []
+    if not row["enabled"]:
+        tags.append("停用")
+    elif used >= quota:
+        tags.append("超额")
+    suffix = f" [{'/'.join(tags)}]" if tags else ""
+    return f"👤 {row['username']}: {used_str} / {_fmt_compact_traffic(quota)}{suffix}"
 
 
 def subscription_summary_proxy_name(
     row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int
 ) -> str:
-    server_used = sum(item["upload_bytes"] + item["download_bytes"] for item in everyone)
+    server_used = sum(int(item["upload_bytes"]) + int(item["download_bytes"]) for item in everyone)
     server_remaining = max(server_quota - server_used, 0)
     if row["is_admin"]:
-        return (
-            f"📊 月流量总计 已用{rt.fmt_traffic(server_used)} "
-            f"可用{rt.fmt_traffic(server_remaining)} 上限{rt.fmt_traffic(server_quota)}"
-        )
+        pct = (server_used * 100.0 / server_quota) if server_quota > 0 else 0.0
+        return f"🌐 全服: {_fmt_compact_traffic(server_used)} / {_fmt_compact_traffic(server_quota)} ({pct:.1f}%)"
     return rt.usage_proxy_name(row, server_quota, server_remaining)
 
 
@@ -314,15 +330,17 @@ def add_usage_proxy_group(
     config: str, row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int
 ) -> str:
     """Insert one fixed usage group backed only by local direct display items."""
-    server_used = sum(item["upload_bytes"] + item["download_bytes"] for item in everyone)
+    server_used = sum(int(item["upload_bytes"]) + int(item["download_bytes"]) for item in everyone)
     server_remaining = max(server_quota - server_used, 0)
     if row["is_admin"]:
+        group_name = ADMIN_TRAFFIC_GROUP_NAME
         names = [rt.subscription_summary_proxy_name(row, everyone, server_quota)]
         names.extend(
             rt.usage_proxy_name(item, server_quota, server_remaining)
             for item in everyone
         )
     else:
+        group_name = "📊 整体流量检测"
         names = [rt.usage_proxy_name(row, server_quota, server_remaining)]
     display_proxies = "".join(
         f"  - name: {rt.yaml_quote(name)}\n"
@@ -331,7 +349,7 @@ def add_usage_proxy_group(
         for name in names
     )
     group = (
-        f"  - name: {rt.yaml_quote('📊 整体流量检测')}\n"
+        f"  - name: {rt.yaml_quote(group_name)}\n"
         "    type: select\n"
         "    proxies:\n"
         + "".join(f"      - {rt.yaml_quote(name)}\n" for name in names)
@@ -712,6 +730,8 @@ def inline_cn_ipv6_rules(config: str, domains: list[str]) -> str:
 EXTERNAL_NODE_HOOKS: list[object] = []
 EXTRA_PROXY_GROUP_HOOKS: list[object] = []
 PERSONAL_STATUS_GROUP_NAME = "📊 本人状态"
+ADMIN_STATUS_GROUP_NAME = "🖥️ 管理状态"
+ADMIN_TRAFFIC_GROUP_NAME = "📈 流量统计"
 
 
 def _fmt_gb_1dp(num_bytes: int) -> str:
@@ -720,86 +740,116 @@ def _fmt_gb_1dp(num_bytes: int) -> str:
     return f"{gb:.1f} GB"
 
 
+def _days_until_next_billing_reset(conn: sqlite3.Connection | None) -> int | None:
+    if conn is None:
+        return None
+    try:
+        reset_day = int(rt.billing_reset_day(conn))
+        today = rt.now_cn().date()
+
+        def _clamp(year: int, month: int) -> dt.date:
+            last = calendar.monthrange(year, month)[1]
+            return dt.date(year, month, min(max(reset_day, 1), last))
+
+        candidate = _clamp(today.year, today.month)
+        if candidate < today:
+            if today.month == 12:
+                candidate = _clamp(today.year + 1, 1)
+            else:
+                candidate = _clamp(today.year, today.month + 1)
+        return (candidate - today).days
+    except Exception:
+        return None
+
+
+def _night_free_status_line(conn: sqlite3.Connection | None) -> str:
+    night_line = "🌙 夜间直连: 未开启"
+    if conn is not None:
+        try:
+            nf = rt.night_free_status(conn)
+            if nf.get("enabled"):
+                eff_start = nf.get("effective_start") or nf.get("start", rt.DEFAULT_NIGHT_FREE_START)
+                eff_end = nf.get("effective_end") or nf.get("end", rt.DEFAULT_NIGHT_FREE_END)
+                if nf.get("active"):
+                    night_line = f"🌙 夜间直连: 生效中 ({eff_start}-{eff_end})"
+                else:
+                    night_line = f"🌙 夜间直连: {eff_start}-{eff_end}"
+        except Exception:
+            pass
+    return night_line
+
+
 def build_personal_status_items(
     conn: sqlite3.Connection | None,
     row: sqlite3.Row,
     sub_mode: str,
 ) -> list[str]:
-    """Build dual-mode virtual status items for the built-in 📊 本人状态 group.
+    """Build role- and mode-aware virtual status items for Clash status groups.
 
-    Values are rounded to 0.1 GB with no minute-level timestamps so Clash
-    clients benefit from ETag / 304 caching without churn.
+    Admin cards (🖥️ 管理状态) focus on runtime state without duplicating traffic
+    cards shown under 📈 流量统计. Values use compact rounding with no
+    minute-level timestamps so Clash clients benefit from ETag / 304 caching.
     """
     uid = int(row["id"])
     active_stack, last_stack = rt.get_user_access_stack(uid)
     effective_stack = active_stack if active_stack != "idle" else last_stack
+    stack_label_map = {
+        "ipv4": "IPv4",
+        "ipv6": "纯IPv6",
+        "dual": "双栈",
+    }
+
+    if row["is_admin"]:
+        stack_label = stack_label_map.get(effective_stack, "待连接")
+        mode_label = "科学上网" if sub_mode == "normal" else "校园免流"
+        items = [
+            f"📡 当前接入: {stack_label}",
+            f"🌐 订阅模式: {mode_label}",
+        ]
+        if sub_mode != "normal":
+            items.append(_night_free_status_line(conn))
+        days_left = _days_until_next_billing_reset(conn)
+        if days_left is not None:
+            reset_label = "今日重置" if days_left == 0 else f"{days_left}天后"
+            items.append(f"⏳ 月池重置: {reset_label}")
+        return items
+
     used_bytes = int(row["upload_bytes"]) + int(row["download_bytes"])
     quota_bytes = int(row["quota_bytes"])
-    used_str = _fmt_gb_1dp(used_bytes)
+    used_str = _fmt_compact_traffic(used_bytes)
     usage_line = (
-        f"📈 本月已用: {used_str} / 不限量"
+        f"📈 本月已用: {used_str} (共享)"
         if quota_bytes == 0
-        else f"📈 本月已用: {used_str} / {_fmt_gb_1dp(quota_bytes)}"
+        else f"📈 本月已用: {used_str} / {_fmt_compact_traffic(quota_bytes)}"
     )
     expires_raw = row["expires_at"] if "expires_at" in row.keys() else ""
     expiry_line = (
         "📅 有效期: 永久有效"
-        if row["is_admin"] or not expires_raw
+        if not expires_raw
         else f"📅 有效期: {expires_raw}"
     )
 
     if sub_mode == "normal":
-        stack_label_map = {
-            "ipv4": "IPv4",
-            "ipv6": "IPv6",
-            "dual": "双栈",
-        }
-        stack_label = stack_label_map.get(effective_stack, "待连接 (双栈就绪)")
-        items = [
-            "🌐 当前模式: 科学上网 (双栈择优)",
+        stack_label = stack_label_map.get(effective_stack, "待连接")
+        return [
+            "🌐 订阅模式: 科学上网",
             f"📡 当前接入: {stack_label}",
             usage_line,
             expiry_line,
         ]
+
+    # campus mode (non-admin): retain IPv4 warning + night-free effective window
+    if effective_stack in ("ipv4", "dual"):
+        stack_line = "⚠️ 警告: 检测到IPv4流量!"
     else:
-        # campus mode: IPv4 warning + night-free status (effective buffered window)
-        if effective_stack in ("ipv4", "dual"):
-            stack_line = "⚠️ 警告: 检测到IPv4流量!"
-        else:
-            stack_line = "📡 当前接入: 纯IPv6免流 (安全)"
+        stack_line = "📡 当前接入: 纯IPv6免流"
 
-        night_line = "🌙 夜间直连: 未开启"
-        if conn is not None:
-            try:
-                nf = rt.night_free_status(conn)
-                if nf.get("enabled"):
-                    eff_start = nf.get("effective_start") or nf.get("start", rt.DEFAULT_NIGHT_FREE_START)
-                    eff_end = nf.get("effective_end") or nf.get("end", rt.DEFAULT_NIGHT_FREE_END)
-                    if nf.get("active"):
-                        night_line = f"🌙 夜间直连: 生效中 ({eff_start}-{eff_end})"
-                    else:
-                        night_line = f"🌙 夜间直连: 已开启 ({eff_start}-{eff_end})"
-            except Exception:
-                pass
-
-        items = [
-            stack_line,
-            night_line,
-            usage_line,
-            expiry_line,
-        ]
-
-    # Admin-only server monthly pool summary (0.1 GB rounding; never leaked to non-admins)
-    if row["is_admin"] and conn is not None:
-        try:
-            everyone = rt.all_users(conn)
-            server_used = sum(int(u["upload_bytes"]) + int(u["download_bytes"]) for u in everyone)
-            server_quota = int(rt.server_monthly_quota(conn))
-            items.append(f"🖥️ 全服月池: {_fmt_gb_1dp(server_used)} / {_fmt_gb_1dp(server_quota)}")
-        except Exception:
-            pass
-
-    return items
+    return [
+        stack_line,
+        _night_free_status_line(conn),
+        usage_line,
+        expiry_line,
+    ]
 
 
 def add_personal_status_group(
@@ -808,19 +858,19 @@ def add_personal_status_group(
     row: sqlite3.Row,
     sub_mode: str,
 ) -> str:
-    """Inject unreferenced 📊 本人状态 select group backed by 127.0.0.1:1 placeholders."""
+    """Inject unreferenced status select group backed by local direct placeholders."""
     items = build_personal_status_items(conn, row, sub_mode)
     if not items:
         return config
+    group_name = ADMIN_STATUS_GROUP_NAME if row["is_admin"] else PERSONAL_STATUS_GROUP_NAME
     placeholder_proxies = "".join(
         f"  - name: {rt.yaml_quote(name)}\n"
-        "    type: socks5\n"
-        "    server: 127.0.0.1\n"
-        "    port: 1\n"
+        "    type: direct\n"
+        "    udp: true\n"
         for name in items
     )
     group_block = (
-        f"  - name: {rt.yaml_quote(PERSONAL_STATUS_GROUP_NAME)}\n"
+        f"  - name: {rt.yaml_quote(group_name)}\n"
         "    type: select\n"
         "    proxies:\n"
         + "".join(f"      - {rt.yaml_quote(name)}\n" for name in items)
@@ -921,7 +971,8 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
 
 __all__ = [
     'EXTERNAL_NODE_HOOKS', 'EXTRA_PROXY_GROUP_HOOKS', 'PERSONAL_STATUS_GROUP_NAME',
-    '_fmt_gb_1dp', 'build_personal_status_items', 'add_personal_status_group',
+    'ADMIN_STATUS_GROUP_NAME', 'ADMIN_TRAFFIC_GROUP_NAME',
+    '_fmt_gb_1dp', '_fmt_compact_traffic', 'build_personal_status_items', 'add_personal_status_group',
     'subscription_usage', 'subscription_userinfo_header', 'subscription_content_disposition',
     'usage_status', 'base_proxy_lines', 'base_hy2_proxy_lines',
     'subscription_base_url_state_path', 'subscription_base_url', 'yaml_quote', 'tuic_uuid',

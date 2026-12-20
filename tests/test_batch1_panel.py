@@ -228,18 +228,19 @@ class TestBatch1Features(unittest.TestCase):
             bob_cfg = (db.USERS_DIR / bob["token"] / "clash-campus-free").read_text(encoding="utf-8")
 
             self.assertIn('name: "📊 本人状态"', alice_cfg)
-            self.assertIn("server: 127.0.0.1\n    port: 1", alice_cfg)
-            self.assertIn("📡 当前接入: 纯IPv6免流 (安全)", alice_cfg)
+            self.assertIn("    type: direct", alice_cfg)
+            self.assertNotIn("server: 127.0.0.1\n    port: 1", alice_cfg)
+            self.assertIn("📡 当前接入: 纯IPv6免流", alice_cfg)
             self.assertIn("🌙 夜间直连:", alice_cfg)
-            self.assertIn("📈 本月已用: 3.6 GB / 50.0 GB", alice_cfg)
+            self.assertIn("📈 本月已用: 3.6G / 50G", alice_cfg)
             self.assertIn("📅 有效期: 2027-06-30", alice_cfg)
 
             self.assertIn('name: "📊 本人状态"', bob_cfg)
-            self.assertIn("🌐 当前模式: 科学上网 (双栈择优)", bob_cfg)
+            self.assertIn("🌐 订阅模式: 科学上网", bob_cfg)
             self.assertIn("📡 当前接入: IPv4", bob_cfg)
             self.assertNotIn("⚠️ 警告: 检测到IPv4流量!", bob_cfg)
             self.assertNotIn("夜间直连", bob_cfg)
-            self.assertIn("📈 本月已用: 10.5 GB / 100.0 GB", bob_cfg)
+            self.assertIn("📈 本月已用: 10.5G / 100G", bob_cfg)
             self.assertIn("📅 有效期: 2027-12-31", bob_cfg)
 
             netops.update_access_stacks(

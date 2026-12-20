@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from panel import _runtime, clash, cli, db, menu, policy, sysops, tui
+from panel import _runtime, clash, cli, db, menu, netops, policy, sysops, tui
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -145,6 +145,42 @@ class TestPhase1AdminOps(unittest.TestCase):
             self.assertTrue(rb["ok"])
             self.assertEqual(db.SING_BOX.read_bytes(), b"fake-bin-v1")
 
+    def test_all_runtime_rt_attrs_exported(self) -> None:
+        missing = []
+        for path in sorted((PROJECT_ROOT / "panel").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "rt":
+                    try:
+                        _runtime.resolve(node.attr)
+                    except AttributeError:
+                        missing.append((path.name, node.lineno, node.attr))
+        self.assertEqual(missing, [], f"Unexported rt.* attributes: {missing}")
+
+    def test_check_iptables_order_non_dry_run(self) -> None:
+        orig_dry = db.DRY_RUN
+        orig_exists = db.command_exists
+        orig_run = db.run
+        try:
+            db.DRY_RUN = False
+            db.command_exists = lambda name: name == "iptables"
+            _runtime.register_module("db", db, ["DRY_RUN", "command_exists", "run"])
+
+            db.run = lambda *a, **kw: type("R", (), {"returncode": 0, "stdout": "-A INPUT -j SBU_IN\n-A INPUT -j SB_USER_ALLOW\n", "stderr": ""})()
+            ok_res = sysops._check_iptables_order("iptables")
+            self.assertTrue(ok_res["ok"])
+            self.assertEqual(ok_res["status"], "ok")
+
+            db.run = lambda *a, **kw: type("R", (), {"returncode": 0, "stdout": "-A INPUT -j SB_USER_ALLOW\n-A INPUT -j SBU_IN\n", "stderr": ""})()
+            bad_res = sysops._check_iptables_order("iptables")
+            self.assertFalse(bad_res["ok"])
+            self.assertEqual(bad_res["status"], "bad_order")
+        finally:
+            db.DRY_RUN = orig_dry
+            db.command_exists = orig_exists
+            db.run = orig_run
+            _runtime.register_module("db", db, ["DRY_RUN", "command_exists", "run"])
+
     def test_tui_alignment_and_menu_dashboard(self) -> None:
         self.assertEqual(tui.display_width("中文AB"), 6)
         self.assertEqual(tui.display_width(tui.pad_cell("你好", 8)), 8)
@@ -208,18 +244,39 @@ class TestPhase1AdminOps(unittest.TestCase):
             admin = db.get_user(conn, "admin")
             alice = db.get_user(conn, "alice")
 
-            admin_items = clash.build_personal_status_items(conn, admin, "campus")
+            # Admin receiving IPv4/dual traffic in campus mode should NEVER see warning
+            netops.update_access_stacks(
+                {int(admin["id"]): {"v4": 2048, "v6": 4096}},
+                [int(admin["id"])],
+            )
+            admin_campus_items = clash.build_personal_status_items(conn, admin, "campus")
+            admin_normal_items = clash.build_personal_status_items(conn, admin, "normal")
             alice_campus_items = clash.build_personal_status_items(conn, alice, "campus")
             alice_normal_items = clash.build_personal_status_items(conn, alice, "normal")
 
-            # Admin sees server monthly pool; non-admin does NOT
-            self.assertTrue(any("全服月池:" in s for s in admin_items))
-            self.assertFalse(any("全服月池:" in s for s in alice_campus_items))
-            self.assertFalse(any("全服月池:" in s for s in alice_normal_items))
-            # Campus night-free displays effective buffered window (00:01-04:57)
+            self.assertIn("📡 当前接入: 双栈", admin_campus_items)
+            self.assertIn("🌐 订阅模式: 校园免流", admin_campus_items)
+            self.assertIn("🌐 订阅模式: 科学上网", admin_normal_items)
+            self.assertFalse(any("警告" in s for s in admin_campus_items))
+            self.assertFalse(any("有效期" in s for s in admin_campus_items))
+            self.assertFalse(any("本月已用" in s for s in admin_campus_items))
+            self.assertTrue(any("月池重置:" in s for s in admin_campus_items))
+            self.assertTrue(any("00:01-04:57" in s for s in admin_campus_items))
+            self.assertFalse(any("夜间直连" in s for s in admin_normal_items))
+
+            # Non-admin privacy & campus night-free / normal idle
+            self.assertFalse(any("全服" in s for s in alice_campus_items))
+            self.assertFalse(any("月池重置:" in s for s in alice_campus_items))
+            self.assertFalse(any("月池重置:" in s for s in alice_normal_items))
             self.assertTrue(any("00:01-04:57" in s for s in alice_campus_items))
-            # Normal mode idle label polished
-            self.assertTrue(any("待连接 (双栈就绪)" in s for s in alice_normal_items))
+            self.assertIn("📡 当前接入: 待连接", alice_normal_items)
+
+            # Traffic group uses compact format & separates admin vs regular user
+            everyone = db.all_users(conn)
+            quota = policy.server_monthly_quota(conn)
+            self.assertTrue(clash.subscription_summary_proxy_name(admin, everyone, quota).startswith("🌐 全服: "))
+            self.assertTrue(clash.usage_proxy_name(admin, quota, quota).startswith("👑 admin: "))
+            self.assertIn("👤 alice: 0.0G / 50G", clash.usage_proxy_name(alice, quota, quota))
 
     def test_sb_shortcut_launches_menu(self) -> None:
         txt = (PROJECT_ROOT / "install" / "03_panel.sh").read_text(encoding="utf-8")
