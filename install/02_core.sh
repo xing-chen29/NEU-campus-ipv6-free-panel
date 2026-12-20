@@ -179,7 +179,7 @@ ${listen_v6}
     server_name _;
     client_max_body_size 64k;
     access_log off;
-    location ~ "^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules)$" {
+    location ~ "^/user/[a-f0-9]{64}/(campus|normal|clash-campus-free|proxies|direct-rules)$" {
       proxy_pass http://127.0.0.1:${web_port};
       proxy_http_version 1.1;
       proxy_set_header Host \$host;

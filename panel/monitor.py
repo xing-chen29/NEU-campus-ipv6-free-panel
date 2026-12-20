@@ -377,6 +377,8 @@ def web_user_payload(
         "uses_server_quota": display["uses_server_quota"],
         "speed_bps": speed_bps,
         "subscription": rt.user_link(row),
+        "subscription_campus": rt.user_link(row, "campus"),
+        "subscription_normal": rt.user_link(row, "normal"),
     }
 
 

@@ -43,8 +43,20 @@ from . import _runtime
 from ._runtime import rt
 from .db import ManagerError, WebRequestError
 
-def user_link(row: sqlite3.Row) -> str:
-    return f"{rt.subscription_base_url()}/user/{row['token']}/clash-campus-free"
+def user_link(row: sqlite3.Row, mode: str | None = None) -> str:
+    sub_mode = mode if mode in {"campus", "normal"} else (
+        row["sub_mode"] if "sub_mode" in row.keys() and row["sub_mode"] in {"campus", "normal"} else "campus"
+    )
+    return f"{rt.subscription_base_url()}/user/{row['token']}/{sub_mode}"
+
+
+def user_links(row: sqlite3.Row) -> dict[str, str]:
+    base = f"{rt.subscription_base_url()}/user/{row['token']}"
+    return {
+        "campus": f"{base}/campus",
+        "normal": f"{base}/normal",
+        "legacy": f"{base}/clash-campus-free",
+    }
 
 
 ADMIN_LOGIN_TTL_SECONDS = 300
@@ -116,6 +128,6 @@ def admin_login_link(conn: sqlite3.Connection) -> str:
     token = rt.create_admin_login_token(conn)
     return f"{rt.subscription_base_url()}/admin/login/{token}"
 
-__all__ = ['ADMIN_LOGIN_TTL_SECONDS', 'ADMIN_SESSION_TTL_SECONDS', 'ADMIN_SESSION_COOKIE', 'user_link', 'admin_page_link', 'create_admin_login_token', 'consume_admin_login_token', 'is_valid_admin_session', 'revoke_admin_session', 'admin_login_link']
+__all__ = ['ADMIN_LOGIN_TTL_SECONDS', 'ADMIN_SESSION_TTL_SECONDS', 'ADMIN_SESSION_COOKIE', 'user_link', 'user_links', 'admin_page_link', 'create_admin_login_token', 'consume_admin_login_token', 'is_valid_admin_session', 'revoke_admin_session', 'admin_login_link']
 
 _runtime.register_module('auth', sys.modules[__name__], __all__)

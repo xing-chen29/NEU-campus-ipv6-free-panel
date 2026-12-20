@@ -16,7 +16,7 @@
   - `shellcheck -x install.sh install/01_env.sh install/02_core.sh install/03_panel.sh`（Windows本地无`shellcheck`，交由GitHub Actions CI执行）。
   - Ubuntu 20.04+/Debian 12全新VPS实机端到端安装验证（`install.sh`下载`sing-box`二进制、`verify_singbox_config`、`systemd`三服务启动、`sysctl`生效、真实`iptables/ip6tables`计数器与`--uninstall`清理）。
 - **后续规划 / 暂缓待办**：
-  - **订阅链接按模式区分后缀**：待与用户确认后缀命名、兼容旧链接策略后单独改动（仅涉及`panel/auth.py`、`panel/web.py`、`install/02_core.sh`、`panel/clash.py`）。
+  - **订阅链接按模式区分后缀（已完成共享额度池版）**：已落地`/user/<token>/campus`（固定校园免流规则）、`/user/<token>/normal`（固定科学上网规则）、`/user/<token>/clash-campus-free`（兼容旧客户端，按DB`sub_mode`返回）；后台`web_user_payload()`同步返回`subscription`/`subscription_campus`/`subscription_normal`，Nginx正则同步放行；**待后续阶段设计**：每用户为`campus`与`normal`各自独立分配Hy2/TUIC端口、独立计数器与独立额度池（真·一链接一额度池）。
   - **用户面板UI调整**：按用户要求延后至所有功能完成后统一处理。
   - **Phase 2功能backlog**：VLESS Reality多协议入站与节点渲染（已有`TCP_REALITY_PORT_MIN`/`MAX`与`EXTRA_INBOUND_BUILDERS`/`EXTERNAL_NODE_HOOKS`占位钩子）、WARP解锁中心、多机节点聚合、订阅`ETag/304`协商等。
 

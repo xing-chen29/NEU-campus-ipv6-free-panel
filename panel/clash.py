@@ -81,9 +81,13 @@ def subscription_userinfo_header(row: sqlite3.Row, everyone: list[sqlite3.Row], 
     return header
 
 
-def subscription_content_disposition(row: sqlite3.Row) -> str:
+def subscription_content_disposition(row: sqlite3.Row, *, sub_mode_override: str | None = None) -> str:
     """Return RFC 5987 Content-Disposition filename so Clash clients show clean mode-specific names."""
-    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
+    sub_mode = (
+        sub_mode_override
+        if sub_mode_override in {"campus", "normal"}
+        else (row["sub_mode"] if "sub_mode" in row.keys() else "campus")
+    )
     if sub_mode == "normal":
         ascii_name = "normal-proxy"
         utf8_name = "科学上网"
@@ -834,6 +838,48 @@ def add_personal_status_group(
     return updated
 
 
+def _render_user_clash_config(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    everyone: list[sqlite3.Row],
+    monthly_quota: int,
+    direct_rules_cfg: dict[str, object],
+    template: str,
+    base_url: str,
+    sub_mode: str,
+) -> str:
+    provider_url = f"{base_url}/user/{row['token']}/proxies"
+    direct_rules_url = f"{base_url}/user/{row['token']}/direct-rules"
+    config = re.sub(
+        r"(?m)^(\s*url:\s*)\S+/proxies(?:\?pool=auto)?\s*$",
+        lambda match: f"{match.group(1)}{provider_url}",
+        template,
+    )
+    config = re.sub(r"(?m)^(\s*interval:)\s*3600\s*$", r"\1 300", config)
+    if sub_mode == "normal":
+        config = rt.apply_normal_mode(config)
+    else:
+        config = rt.apply_campus_mode(
+            config,
+            provider_url=provider_url,
+            direct_rules_url=direct_rules_url,
+        )
+    direct_domains = rt.user_effective_direct_domains(conn, row, direct_rules_cfg)
+    direct_ips = rt.user_effective_direct_ips(conn, row, direct_rules_cfg)
+    config = rt.inline_direct_rules(config, direct_domains, direct_ips)
+    cn_ipv6_domains = (
+        []
+        if sub_mode == "normal"
+        else rt.user_effective_cn_ipv6_domains(conn, row, direct_rules_cfg)
+    )
+    config = rt.inline_cn_ipv6_rules(config, cn_ipv6_domains)
+    config = rt.add_usage_proxy_group(config, row, everyone, monthly_quota)
+    config = add_personal_status_group(config, conn, row, sub_mode)
+    for group_hook in EXTRA_PROXY_GROUP_HOOKS:
+        config = group_hook(config, conn, row, sub_mode)
+    return config
+
+
 def render_subscriptions(conn: sqlite3.Connection) -> None:
     template_path = rt.SUBSCRIBE_DIR / "clash-campus-free"
     if not template_path.exists():
@@ -856,41 +902,21 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
         user_dir = rt.USERS_DIR / row["token"]
         user_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(user_dir, 0o700)
-        provider_url = f"{base_url}/user/{row['token']}/proxies"
-        direct_rules_url = f"{base_url}/user/{row['token']}/direct-rules"
-        config = re.sub(
-            r"(?m)^(\s*url:\s*)\S+/proxies(?:\?pool=auto)?\s*$",
-            lambda match: f"{match.group(1)}{provider_url}",
-            template,
+        campus_cfg = _render_user_clash_config(
+            conn, row, everyone, monthly_quota, direct_rules_cfg, template, base_url, "campus"
         )
-        config = re.sub(r"(?m)^(\s*interval:)\s*3600\s*$", r"\1 300", config)
+        normal_cfg = _render_user_clash_config(
+            conn, row, everyone, monthly_quota, direct_rules_cfg, template, base_url, "normal"
+        )
         sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
-        if sub_mode == "normal":
-            config = rt.apply_normal_mode(config)
-        else:
-            config = rt.apply_campus_mode(
-                config,
-                provider_url=provider_url,
-                direct_rules_url=direct_rules_url,
-            )
-        direct_domains = rt.user_effective_direct_domains(conn, row, direct_rules_cfg)
-        direct_ips = rt.user_effective_direct_ips(conn, row, direct_rules_cfg)
-        config = rt.inline_direct_rules(config, direct_domains, direct_ips)
-        cn_ipv6_domains = (
-            []
-            if sub_mode == "normal"
-            else rt.user_effective_cn_ipv6_domains(conn, row, direct_rules_cfg)
-        )
-        config = rt.inline_cn_ipv6_rules(config, cn_ipv6_domains)
-        config = rt.add_usage_proxy_group(config, row, everyone, monthly_quota)
-        config = add_personal_status_group(config, conn, row, sub_mode)
-        for group_hook in EXTRA_PROXY_GROUP_HOOKS:
-            config = group_hook(config, conn, row, sub_mode)
+        legacy_cfg = normal_cfg if sub_mode == "normal" else campus_cfg
         proxy_lines = rt.user_proxy_lines(row, everyone)
         for node_hook in EXTERNAL_NODE_HOOKS:
             proxy_lines.extend(node_hook(conn, row, sub_mode))
         proxies = "proxies:\n" + "\n".join(proxy_lines) + "\n"
-        rt.atomic_write(user_dir / "clash-campus-free", config)
+        rt.atomic_write(user_dir / "campus", campus_cfg)
+        rt.atomic_write(user_dir / "normal", normal_cfg)
+        rt.atomic_write(user_dir / "clash-campus-free", legacy_cfg)
         rt.atomic_write(user_dir / "proxies", proxies)
 
 __all__ = [

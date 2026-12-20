@@ -54,7 +54,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     sys_version = ""
     max_body_bytes = 65536
     sub_route_re = re.compile(
-        r"^/user/([a-f0-9]{64})/(clash-campus-free|proxies|direct-rules)$"
+        r"^/user/([a-f0-9]{64})/(campus|normal|clash-campus-free|proxies|direct-rules)$"
     )
     admin_login_re = re.compile(
         r"^/admin/login/([a-f0-9]{64})/?$"
@@ -247,7 +247,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
             return
 
-        if self.command == "GET" and resource in {"clash-campus-free", "proxies"}:
+        if self.command == "GET" and resource in {"campus", "normal", "clash-campus-free", "proxies"}:
             with rt.process_lock():
                 with contextlib.closing(rt.connect()) as conn:
                     row = self._authenticate_subscription(conn, token)
@@ -264,8 +264,11 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         ),
                         "Profile-Update-Interval": "1",
                     }
-                    if resource == "clash-campus-free":
-                        headers["Content-Disposition"] = rt.subscription_content_disposition(row)
+                    if resource in {"campus", "normal", "clash-campus-free"}:
+                        mode_override = resource if resource in {"campus", "normal"} else None
+                        headers["Content-Disposition"] = rt.subscription_content_disposition(
+                            row, sub_mode_override=mode_override
+                        )
                     self._send_bytes(
                         200,
                         target.read_bytes(),

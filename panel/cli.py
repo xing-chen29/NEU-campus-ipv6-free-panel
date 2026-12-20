@@ -167,6 +167,8 @@ def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
         if row["tuic_port"] and rt.find_base_tuic_config() is not None:
             print(f"     TUIC UUID：{rt.tuic_uuid(row)}")
         print(f"     订阅：{rt.user_link(row)}")
+        print(f"     校园免流订阅：{rt.user_link(row, 'campus')}")
+        print(f"     科学上网订阅：{rt.user_link(row, 'normal')}")
         if row["is_admin"]:
             print(f"     管理网页（30天免密固定地址）：{rt.admin_page_link(row)}")
             print("     获取一次性登录链接：sb-user login-url")

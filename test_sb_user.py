@@ -148,7 +148,7 @@ rules:
         self.assertIn("trap rollback_on_failure EXIT", install_sh)
 
         self.assertIn(
-            'location ~ "^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules)$"',
+            'location ~ "^/user/[a-f0-9]{64}/(campus|normal|clash-campus-free|proxies|direct-rules)$"',
             core_sh,
         )
         self.assertIn(
