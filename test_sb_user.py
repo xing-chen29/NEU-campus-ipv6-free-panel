@@ -308,13 +308,13 @@ rules:
             self.assertIn("rule-providers:\n  reject:", alice_config)
             self.assertIn("RULE-SET,reject,REJECT", alice_config)
 
-            configs = list(sb_user.CONF_DIR.glob("30_sbuser_*_hysteria2_inbounds.json"))
+            configs = sorted(sb_user.CONF_DIR.glob("30_sbuser_*_hysteria2_inbounds.json"))
             self.assertEqual(len(configs), 2)
             generated = json.loads(configs[1].read_text(encoding="utf-8"))["inbounds"][0]
             self.assertEqual(generated["users"][0]["name"], "alice")
             self.assertEqual(generated["listen_port"], users[1]["port"])
             self.assertEqual(generated["listen"], "::")
-            tuic_configs = list(sb_user.CONF_DIR.glob("31_sbuser_*_tuic_inbounds.json"))
+            tuic_configs = sorted(sb_user.CONF_DIR.glob("31_sbuser_*_tuic_inbounds.json"))
             self.assertEqual(len(tuic_configs), 2)
             generated_tuic = json.loads(tuic_configs[1].read_text(encoding="utf-8"))["inbounds"][0]
             self.assertEqual(generated_tuic["users"][0]["name"], "alice")
