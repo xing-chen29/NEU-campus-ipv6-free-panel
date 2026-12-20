@@ -360,7 +360,7 @@ dialog.dlg-closing::backdrop { opacity: 0; }
   width: 100%; padding: 9px 11px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px;
-  word-break: break-all;
+  word-break: break-all; user-select: all;
 }
 
 /* Frosted Async Action Overlay inside Dialogs / Drawer */

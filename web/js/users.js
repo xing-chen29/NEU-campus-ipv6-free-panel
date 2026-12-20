@@ -713,12 +713,17 @@ export function initUsers() {
           state.resetResultUrl = res.subscription || '';
           $('#reset-result-copy').textContent = `已重置 ${username} 的订阅地址与节点密码，旧凭证已立即失效。`;
           $('#reset-result-url').textContent = state.resetResultUrl;
+          resetResultDialog.showModal();
           if (state.resetResultUrl) {
-            await copyText(state.resetResultUrl, `${username} 的新订阅地址已自动复制`);
+            const copied = await copyText(
+              state.resetResultUrl,
+              `${username} 的新订阅地址已自动复制`,
+              { silentFail: true }
+            );
+            if (!copied) toast(`${username} 的订阅与密码已重置，请点击“复制新订阅”`);
           } else {
             toast(`${username} 的订阅与密码已重置`);
           }
-          resetResultDialog.showModal();
         }
       }
     );

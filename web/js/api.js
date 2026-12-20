@@ -145,32 +145,57 @@ export function setError(msg = '') {
   if (dot) dot.classList.toggle('error', Boolean(msg));
 }
 
-export async function copyText(text, successMsg) {
+export async function copyText(text, successMsg, { silentFail = false } = {}) {
+  const value = String(text ?? '');
+  if (!value) {
+    if (!silentFail) toast('没有可复制的内容', true);
+    return false;
+  }
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      throw new Error('fallback');
-    }
-    if (successMsg) toast(successMsg);
-    return true;
-  } catch (_) {
-    try {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.style.position = 'fixed';
-      area.style.opacity = '0';
-      document.body.appendChild(area);
-      area.select();
-      document.execCommand('copy');
-      area.remove();
+    if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(value);
       if (successMsg) toast(successMsg);
       return true;
-    } catch (__) {
-      toast('复制失败，请手动复制', true);
-      return false;
+    }
+  } catch (_) {
+    // Fall through to execCommand fallback
+  }
+  const openDialogs = document.querySelectorAll('dialog[open]');
+  const activeModal = openDialogs.length ? openDialogs[openDialogs.length - 1] : null;
+  const host = activeModal || document.body;
+  const prevFocus = document.activeElement;
+  const area = document.createElement('textarea');
+  let ok = false;
+  try {
+    area.value = value;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '0';
+    area.style.left = '0';
+    area.style.width = '1px';
+    area.style.height = '1px';
+    area.style.padding = '0';
+    area.style.border = '0';
+    area.style.opacity = '0';
+    host.appendChild(area);
+    area.focus({ preventScroll: true });
+    area.select();
+    area.setSelectionRange(0, value.length);
+    ok = Boolean(document.execCommand('copy'));
+  } catch (_) {
+    ok = false;
+  } finally {
+    area.remove();
+    if (prevFocus && typeof prevFocus.focus === 'function' && host.contains(prevFocus)) {
+      try { prevFocus.focus({ preventScroll: true }); } catch (_) {}
     }
   }
+  if (ok) {
+    if (successMsg) toast(successMsg);
+    return true;
+  }
+  if (!silentFail) toast('复制失败，请手动选中复制', true);
+  return false;
 }
 
 export async function request(path, options = {}) {
