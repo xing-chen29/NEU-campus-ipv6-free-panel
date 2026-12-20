@@ -14,10 +14,12 @@ from . import (
     sysops,
     auth,
     web,
+    tui,
+    menu,
     cli,
 )
 
 __all__ = [
     "db", "policy", "rules", "clash", "netops",
-    "monitor", "sysops", "auth", "web", "cli",
+    "monitor", "sysops", "auth", "web", "tui", "menu", "cli",
 ]

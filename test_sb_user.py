@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -34,7 +35,8 @@ class MultiUserManagerTests(unittest.TestCase):
         sb_user.USERS_DIR = root / "users"
         sb_user.DB_PATH = root / "users.db"
         sb_user.SING_BOX = root / "sing-box"
-        sb_user.ADMIN_PAGE_PATH = root / "admin-page.html"
+        sb_user.WEB_DIR = root / "web"
+        sb_user.ADMIN_PAGE_PATH = root / "missing-legacy-admin.html"
         sb_user.DRY_RUN = True
         sb_user._speed_sample = None
         sb_user.CONF_DIR.mkdir()
@@ -113,114 +115,89 @@ rules:
             "http://192.0.2.1:8080/old-token/clash-campus-free\n",
             encoding="utf-8",
         )
-        sb_user.ADMIN_PAGE_PATH.write_text(
-            SCRIPT.with_name("admin-page.html").read_text(encoding="utf-8"),
-            encoding="utf-8",
-        )
+        shutil.copytree(SCRIPT.with_name("web"), sb_user.WEB_DIR)
 
     def tearDown(self):
         self.temp.cleanup()
 
     def test_quick_install_selects_only_hysteria2_and_tuic(self):
-        shell = SCRIPT.with_name("sing-box.sh").read_text(encoding="utf-8")
-        match = re.search(r"(?ms)^quick_install_hy2_tuic\(\) \{.*?^\}", shell)
-        self.assertIsNotNone(match)
-        body = match.group(0)
-        self.assertIn("CHOOSE_PROTOCOLS='cd'", body)
-        self.assertIn("IS_SUB='is_sub'", body)
-        self.assertIn("IS_ARGO='no_argo'", body)
-        self.assertIn("IS_HOPPING='no_hopping'", body)
-        self.assertIn("unset HY2_PORT_HOPPING_RANGE", body)
-        self.assertIn("unset IS_HY2_REALM IS_HY2_WARP", body)
-        self.assertNotIn("CHOOSE_PROTOCOLS='a'", body)
-        self.assertNotIn("IS_ARGO='is_argo'", body)
+        install_sh = SCRIPT.with_name("install.sh").read_text(encoding="utf-8")
+        env_sh = (SCRIPT.with_name("install") / "01_env.sh").read_text(encoding="utf-8")
+        core_sh = (SCRIPT.with_name("install") / "02_core.sh").read_text(encoding="utf-8")
+        panel_sh = (SCRIPT.with_name("install") / "03_panel.sh").read_text(encoding="utf-8")
+        all_installer = "\n".join((install_sh, env_sh, core_sh, panel_sh))
 
-        install_match = re.search(r"(?ms)^install_sing-box\(\) \{.*?^\}", shell)
-        self.assertIsNotNone(install_match)
-        install_body = install_match.group(0)
-        self.assertIn("if [ \"$IS_ARGO\" = 'is_argo' ]; then", install_body)
-        self.assertIn('cp "$TEMP_DIR/cloudflared" "${WORK_DIR}/cloudflared"', install_body)
-        self.assertNotIn("cp $TEMP_DIR/cloudflared ${WORK_DIR}", install_body)
-        self.assertIn("systemctl disable --now argo", shell)
-        self.assertIn('"$ARGO_DAEMON_FILE"', shell)
-        self.assertIn('$(text 197) ${REINSTALL_BACKUP_DIR}', shell)
-        self.assertIn("preserve_multi_user_state()", shell)
-        self.assertIn("restore_preserved_certificate", shell)
-        self.assertIn("restore_preserved_users", shell)
-        self.assertIn("--UPGRADE", shell)
-        prepare_match = re.search(r"(?ms)^prepare_clean_reinstall\(\) \{.*?^\}", shell)
-        self.assertIsNotNone(prepare_match)
-        prepare_body = prepare_match.group(0)
-        self.assertIn("$(text 205)", prepare_body)
-        self.assertLess(
-            prepare_body.index("preserve_multi_user_state"),
-            prepare_body.index("backup_and_remove_existing_singbox"),
-        )
-        upgrade_call = shell.index("if [ \"$UPGRADE_PRESERVE\" = true ]; then")
-        wipe_call = shell.index("if [ \"$IS_FAST_INSTALL\" = 'is_fast_install' ]; then\n  prepare_clean_reinstall", upgrade_call)
-        self.assertLess(upgrade_call, wipe_call)
+        self.assertIn("12_hysteria2_inbounds.json", core_sh)
+        self.assertIn("13_tuic_inbounds.json", core_sh)
+        for legacy in (
+            "vless",
+            "vmess",
+            "trojan",
+            "shadowsocks",
+            "cloudflared",
+            "is_argo",
+            "IS_HY2_REALM",
+            "--UPGRADE",
+            "SB_USER_ADMIN_PAGE_B64",
+            "SB_USER_MANAGER_B64",
+        ):
+            self.assertNotIn(legacy, all_installer)
 
-        admin_page = SCRIPT.with_name("admin-page.html").read_text(encoding="utf-8")
-        self.assertIn("个人已用</th>", admin_page)
-        self.assertIn("<th>总流量</th>", admin_page)
-        self.assertIn("实时速度</th>", admin_page)
-        self.assertIn('id="live-speed"', admin_page)
-        self.assertIn("formatBytes(user.used_bytes)", admin_page)
-        self.assertIn(", 1000);", admin_page)
-        self.assertIn("账单与设置", admin_page)
-        self.assertIn("重置订阅与密码", admin_page)
-        self.assertNotIn('type="date"', admin_page)
-        self.assertEqual(admin_page.count('placeholder="永不过期，点击选择日期"'), 2)
-        self.assertIn("dp-popover", admin_page)
-        self.assertIn("DP_MAX_YEAR = 9999", admin_page)
-        self.assertIn("+30天", admin_page)
-        self.assertIn("+90天", admin_page)
-        self.assertIn("+1年", admin_page)
-        self.assertIn("direct-rules", admin_page)
-        self.assertIn("normalizeRootDomain", admin_page)
-        self.assertIn("loadSystem", admin_page)
-        self.assertIn("hist-svg", admin_page)
-        self.assertIn("hist-user-select", admin_page)
-        self.assertIn("loadHistory", admin_page)
-        self.assertNotIn("第三阶段上线", admin_page)
+        self.assertIn("ROLLBACK_REQUIRED=1", install_sh)
+        self.assertIn("ROLLBACK_REQUIRED=0", install_sh)
+        self.assertIn("trap rollback_on_failure EXIT", install_sh)
+
         self.assertIn(
-            'location ~ \\"^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules)$\\"',
-            shell,
+            'location ~ "^/user/[a-f0-9]{64}/(clash-campus-free|proxies|direct-rules)$"',
+            core_sh,
         )
         self.assertIn(
-            'location ~ \\"^/admin(?:/(?:login/[a-f0-9]{64}|api(?:/.*)?))?/?$\\"',
-            shell,
+            'location ~ "^/admin(?:/(?:login/[a-f0-9]{64}|static/[A-Za-z0-9_./-]+|api(?:/.*)?))?/?$"',
+            core_sh,
         )
-        self.assertIn("client_max_body_size 64k;", shell)
-        self.assertNotIn("  custom-direct:\n", shell)
-        self.assertNotIn("  - RULE-SET,custom-direct,DIRECT\n", shell)
-        embedded_page = re.search(
-            r"<< 'SB_USER_ADMIN_PAGE_B64'\n(.*?)\nSB_USER_ADMIN_PAGE_B64", shell, re.S
-        )
-        self.assertIsNotNone(embedded_page)
-        self.assertEqual(
-            base64.b64decode(embedded_page.group(1)),
-            SCRIPT.with_name("admin-page.html").read_bytes(),
-        )
-        embedded_manager = re.search(
-            r"<< 'SB_USER_MANAGER_B64'\n(.*?)\nSB_USER_MANAGER_B64", shell, re.S
-        )
-        self.assertIsNotNone(embedded_manager)
-        self.assertEqual(
-            base64.b64decode(embedded_manager.group(1)),
-            SCRIPT.read_bytes(),
-        )
+        self.assertIn("client_max_body_size 64k;", core_sh)
+        for hdr in ("Host", "X-Real-IP", "X-Forwarded-For", "X-Forwarded-Proto"):
+            self.assertGreaterEqual(core_sh.count(f"proxy_set_header {hdr}"), 2)
+        self.assertNotIn("  custom-direct:\n", core_sh)
+        self.assertNotIn("  - RULE-SET,custom-direct,DIRECT\n", core_sh)
 
-        export_start = shell.index("\nexport_list() {")
-        export_end = shell.index("\n# 创建快捷方式", export_start)
-        export_body = shell[export_start:export_end]
-        self.assertIn("check_install status_only", export_body)
-        self.assertIn("if ! is_strict_multi_user_mode; then", export_body)
-        self.assertNotIn("wget --no-check-certificate --continue", export_body)
-        self.assertLess(
-            export_body.index("install_multi_user_manager || error"),
-            export_body.index("if ensure_stats_data; then"),
+        init_idx = panel_sh.index("/usr/bin/sb-user init")
+        add_idx = panel_sh.index('/usr/bin/sb-user add "${admin_user}" 0')
+        render_idx = panel_sh.index("/usr/bin/sb-user render")
+        start_idx = panel_sh.index("systemctl enable --now sing-box.service sb-user-nginx.service sb-user-web.service")
+        self.assertLess(init_idx, add_idx)
+        self.assertLess(add_idx, render_idx)
+        self.assertLess(render_idx, start_idx)
+
+        web_dir = SCRIPT.with_name("web")
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+        js_bundle = "\n".join(
+            p.read_text(encoding="utf-8") for p in sorted((web_dir / "js").glob("*.js"))
         )
+        web_all = index_html + "\n" + js_bundle
+        self.assertTrue(list((web_dir / "css").glob("*.css")))
+        self.assertIn("个人已用</th>", index_html)
+        self.assertIn("<th>总流量</th>", index_html)
+        self.assertIn("实时速度</th>", index_html)
+        self.assertIn('id="live-speed"', index_html)
+        self.assertIn("formatBytes(user.used_bytes)", js_bundle)
+        self.assertIn("}, 1000);", js_bundle)
+        self.assertIn("账单与设置", index_html)
+        self.assertIn("重置订阅与密码", index_html)
+        self.assertNotIn('type="date"', web_all)
+        self.assertEqual(index_html.count('placeholder="永不过期，点击选择日期"'), 2)
+        self.assertIn("dp-popover", js_bundle)
+        self.assertIn("DP_MAX_YEAR = 9999", js_bundle)
+        self.assertIn("+30天", js_bundle)
+        self.assertIn("+90天", js_bundle)
+        self.assertIn("+1年", js_bundle)
+        self.assertIn("direct-rules", js_bundle)
+        self.assertIn("normalizeRootDomain", js_bundle)
+        self.assertIn("loadSystem", js_bundle)
+        self.assertIn("hist-svg", index_html)
+        self.assertIn("hist-user-select", index_html)
+        self.assertIn("loadHistory", js_bundle)
+        self.assertNotIn("第三阶段上线", web_all)
 
     def test_clash_orders_ipv6_nodes_and_group_defaults_first(self):
         proxy_path = sb_user.SUBSCRIBE_DIR / "proxies"
@@ -250,30 +227,26 @@ rules:
             ],
         )
 
-        shell = SCRIPT.with_name("sing-box.sh").read_text(encoding="utf-8")
+        core_sh = (SCRIPT.with_name("install") / "02_core.sh").read_text(encoding="utf-8")
         self.assertIn(
             "proxies: ['♻️ 自动选择', '🚀 节点选择']",
-            shell,
+            core_sh,
         )
-        self.assertIn('additional-suffix: " |v4v6"', shell)
-        self.assertIn('additional-suffix: " |v6"', shell)
-        self.assertIn("enhanced-mode: fake-ip", shell)
-        self.assertIn("fake-ip-range: 198.18.0.1/16", shell)
-        self.assertIn("- 119.29.29.29", shell)
-        self.assertNotIn("enhanced-mode: redir-host", shell)
-        self.assertNotIn("dns.google", shell)
-        self.assertNotIn("1.12.12.12", shell)
-        self.assertIn("CAMPUS_DIRECT_DOMAINS=''", shell)
-        self.assertIn("DOMAIN-SUFFIX,${_domain},DIRECT", shell)
-        self.assertIn("DOMAIN-SUFFIX,neu.edu.cn,DIRECT", shell)
-        self.assertIn("${_cidr_type},${_cidr},DIRECT,no-resolve", shell)
-        self.assertIn("IP-CIDR6", shell)
-        self.assertIn("PROCESS-NAME,GameViewer.exe,DIRECT", shell)
-        self.assertIn("PROCESS-NAME,ToDesk.exe,DIRECT", shell)
-        self.assertIn("- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", shell)
-        self.assertNotIn("IP-CIDR6,::/0,🌐 IPv6代理组", shell)
-        self.assertNotIn("- IP-CIDR,10.0.0.0/8,DIRECT\n", shell)
-        self.assertIn("其余所有公网地址（包括 IPv4 与 IPv6）→ 免流节点", shell)
+        self.assertIn('additional-suffix: " |v4v6"', core_sh)
+        self.assertIn('additional-suffix: " |v6"', core_sh)
+        self.assertIn("enhanced-mode: fake-ip", core_sh)
+        self.assertIn("fake-ip-range: 198.18.0.1/16", core_sh)
+        self.assertIn("119.29.29.29", core_sh)
+        self.assertNotIn("enhanced-mode: redir-host", core_sh)
+        self.assertNotIn("dns.google", core_sh)
+        self.assertNotIn("1.12.12.12", core_sh)
+        self.assertIn("DOMAIN-SUFFIX,neu.edu.cn,DIRECT", core_sh)
+        self.assertIn("PROCESS-NAME,tailscaled.exe,DIRECT", core_sh)
+        self.assertIn("PROCESS-NAME,GameViewer.exe,DIRECT", core_sh)
+        self.assertIn("PROCESS-NAME,ToDesk.exe,DIRECT", core_sh)
+        self.assertIn("- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", core_sh)
+        self.assertNotIn("IP-CIDR6,::/0", core_sh)
+        self.assertNotIn("- IP-CIDR,10.0.0.0/8,DIRECT\n", core_sh)
 
     def test_adds_distinct_users_and_renders_admin_summary(self):
         conn = sb_user.connect()

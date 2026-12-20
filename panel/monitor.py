@@ -97,9 +97,8 @@ def collect_usage(
             conn.commit()
         expected = {(row["id"], direction) for row in users for direction in ("up", "down")}
         if not expected.issubset(seen):
-            for row in users:
-                for port in rt.user_ports(row):
-                    rt.firewall_open(port)
+            udp_ports, tcp_ports = rt.active_firewall_ports(conn)
+            rt.sync_firewall_allow_rules(udp_ports, tcp_ports=tcp_ports)
             rt.sync_counter_rules(conn)
             rt.sync_qos_and_tc_limits(conn)
         policy_changed, policy_removed_ports = rt.enforce_user_policies(conn)
@@ -247,9 +246,24 @@ def read_disk_info() -> dict[str, object] | None:
     }
 
 
+def collector_health_payload() -> dict[str, object]:
+    collector = getattr(rt, "_active_collector", None)
+    if collector is None:
+        return {
+            "state": "dry-run" if rt.DRY_RUN else "stopped",
+            "alive": False,
+            "sample_count": 0,
+            "flush_count": 0,
+            "last_flush_ago_seconds": None,
+            "last_error": "",
+        }
+    return collector.health_snapshot()
+
+
 def web_system_payload() -> dict[str, object]:
     return {
         "sing_box": rt.read_sing_box_status(),
+        "collector": rt.collector_health_payload(),
         "cpu_percent": rt.read_cpu_percent(),
         "memory": rt.read_memory_info(),
         "disk": rt.read_disk_info(),
@@ -406,6 +420,6 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         ],
     }
 
-__all__ = ['_speed_sample', '_cpu_sample', 'collect_usage', 'measure_speeds', 'read_sing_box_status', 'read_cpu_percent', 'read_memory_info', 'read_disk_info', 'web_system_payload', 'web_history_payload', 'web_user_payload', 'web_users_payload']
+__all__ = ['_speed_sample', '_cpu_sample', 'collect_usage', 'measure_speeds', 'read_sing_box_status', 'read_cpu_percent', 'read_memory_info', 'read_disk_info', 'collector_health_payload', 'web_system_payload', 'web_history_payload', 'web_user_payload', 'web_users_payload']
 
 _runtime.register_module('monitor', sys.modules[__name__], __all__)

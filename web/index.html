@@ -1,0 +1,648 @@
+<!doctype html>
+<!-- Based on SkYFly2233/NEU-campus-free (GNU GPL v3.0). Modified by xing-chen29 (2026-12-06) for NEU-campus-ipv6-free-panel console upgrade. Licensed under GNU GPL v3.0. -->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>流量管理控制台</title>
+  <link rel="stylesheet" href="/admin/static/css/theme.css">
+  <link rel="stylesheet" href="/admin/static/css/layout.css">
+  <link rel="stylesheet" href="/admin/static/css/components.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot" id="conn-dot" aria-hidden="true"></span>
+        <div style="min-width:0">
+          <div class="brand-title">流量管理控制台</div>
+          <div class="brand-sub"><span id="admin-name">管理员验证中</span> · <span id="updated">正在连接</span></div>
+        </div>
+      </div>
+
+      <nav class="pill-nav" aria-label="主导航">
+        <button class="pill-tab active" type="button" data-tab="main">总览与用户</button>
+        <button class="pill-tab" type="button" data-tab="rules">直连规则</button>
+        <button class="pill-tab" type="button" data-tab="settings">账单与设置</button>
+      </nav>
+
+      <div class="top-right">
+        <button class="btn sm" type="button" id="theme-btn" aria-label="切换深浅色主题">深色</button>
+        <button class="btn sm" type="button" id="logout-btn" title="退出当前浏览器登录会话">退出</button>
+      </div>
+    </header>
+
+    <div class="error-panel" id="error-panel" role="alert"></div>
+
+    <!-- TAB 1: OVERVIEW + USERS -->
+    <section class="view active" id="tab-main">
+      <div class="overview-grid">
+        <!-- Top-Left: Live Speed + 60s Waveform -->
+        <article class="ov-card" aria-label="全服实时网速">
+          <div>
+            <div class="v-label">
+              <span>全服实时网速（近 60 秒）</span>
+              <span class="badge good" id="active-users-badge">加载中</span>
+            </div>
+            <div class="v-big" id="live-speed">—</div>
+            <div class="v-sub" id="wave-meta">全体用户上传与下载合计 · 每秒刷新</div>
+          </div>
+          <svg id="mini-wave" viewBox="0 0 480 58" width="100%" height="58" preserveAspectRatio="none" aria-label="近 60 秒网速波形"></svg>
+        </article>
+
+        <!-- Top-Right: 30-day Daily Traffic Trend (60s polling via GET api/history) -->
+        <article class="ov-card" aria-label="近 30 天流量趋势">
+          <div class="v-label" style="flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span>近 30 天流量趋势</span>
+              <span class="badge accent" id="hist-total-badge">合计 —</span>
+            </div>
+            <div class="hist-head-right">
+              <select class="hist-select" id="hist-user-select" aria-label="筛选历史流量用户">
+                <option value="">全服总计</option>
+              </select>
+            </div>
+          </div>
+          <div class="hist-wrap" id="hist-wrap">
+            <svg class="hist-svg" id="hist-svg" viewBox="0 0 480 112" preserveAspectRatio="none" aria-label="近 30 天每日流量柱状图"></svg>
+            <div class="hist-tooltip" id="hist-tooltip" role="tooltip"></div>
+          </div>
+        </article>
+
+        <!-- Bottom-Left: Server Monthly Quota (Donut Ring + 4-row KV) -->
+        <article class="ov-card" aria-label="服务器月流量配额">
+          <div class="v-label">
+            <span id="server-quota-title" style="font-weight:600;color:var(--text)">服务器月流量配额</span>
+            <button class="btn link-btn" type="button" id="goto-settings-btn" title="点击前往账单与设置">剩余 — 天重置</button>
+          </div>
+          <div class="quota-body">
+            <div class="donut-wrap">
+              <svg class="donut-svg" viewBox="0 0 120 120" aria-hidden="true">
+                <circle class="donut-track" cx="60" cy="60" r="48"/>
+                <circle class="donut-arc" id="server-quota-ring" cx="60" cy="60" r="48" transform="rotate(-90 60 60)" stroke-dasharray="301.59" stroke-dashoffset="301.59" style="opacity:0"/>
+              </svg>
+              <div class="donut-center">
+                <strong class="donut-pct" id="server-quota-pct">—</strong>
+                <span class="donut-sub">已消耗</span>
+              </div>
+            </div>
+            <div class="quota-kv">
+              <div class="quota-row"><span>月总量上限</span><strong id="server-quota">—</strong></div>
+              <div class="quota-row"><span>本月已用</span><strong id="total-used">—</strong></div>
+              <div class="quota-row"><span>上传 / 下载</span><strong id="server-updown">—</strong></div>
+              <div class="quota-row"><span>当前剩余</span><strong id="server-remaining" class="good">—</strong></div>
+            </div>
+          </div>
+        </article>
+
+        <!-- Bottom-Right: Server Health / sing-box Status (5s independent polling) -->
+        <article class="ov-card" aria-label="服务器健康与 sing-box 状态">
+          <div class="v-label">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span>sing-box 服务</span>
+              <span class="badge" id="sys-status-badge">检测中</span>
+            </div>
+            <span id="sys-uptime">—</span>
+          </div>
+          <div class="sys-grid">
+            <div class="sys-pill"><span>CPU</span><strong id="sys-cpu-val">—</strong><div class="sys-mini"><i id="sys-cpu-bar" style="width:0%"></i></div></div>
+            <div class="sys-pill"><span>内存</span><strong id="sys-mem-val">—</strong><div class="sys-mini"><i id="sys-mem-bar" style="width:0%"></i></div></div>
+            <div class="sys-pill"><span>磁盘</span><strong id="sys-disk-val">—</strong><div class="sys-mini"><i id="sys-disk-bar" style="width:0%"></i></div></div>
+          </div>
+          <div class="v-sub" id="sys-detail">正在采集服务器健康状态（每 5 秒刷新）…</div>
+          <div class="sys-collector-row" id="sys-collector-row">
+            <span class="badge" id="sys-collector-badge">采集器</span>
+            <span class="sys-collector-detail" id="sys-collector-detail">等待状态同步…</span>
+          </div>
+        </article>
+      </div>
+
+      <!-- Admin Dedicated Zone -->
+      <section class="admin-zone" id="admin-zone" aria-label="管理员专属"></section>
+
+      <div class="sec-head">
+        <div>
+          <h2 id="users-title">用户面板</h2>
+          <div class="v-sub">按高级在前、普通在后排序；额度 0 GB 表示不限量（共享服务器月流量）</div>
+          <div class="user-status-summary" id="user-status-summary" aria-label="双模式用户与访问栈汇总"></div>
+        </div>
+        <div class="sec-actions">
+          <div class="seg" id="prio-filter" role="group" aria-label="按优先级筛选用户">
+            <button type="button" class="active" data-prio="all">全部</button>
+            <button type="button" data-prio="vip">高级 ⚡</button>
+            <button type="button" data-prio="standard">普通</button>
+          </div>
+          <div class="seg" role="group" aria-label="用户列表视图切换">
+            <button type="button" class="active" id="mode-card">卡片视图</button>
+            <button type="button" id="mode-table">表格视图</button>
+          </div>
+          <button class="btn primary sm" type="button" id="add-user-btn">＋ 新建用户</button>
+        </div>
+      </div>
+
+      <div class="user-cards" id="cards-box">
+        <div class="empty-box" style="grid-column:1 / -1">正在读取用户数据…</div>
+      </div>
+
+      <div class="table-wrap" id="table-box" style="display:none">
+        <table aria-label="用户流量和限额">
+          <thead>
+            <tr>
+              <th>用户</th>
+              <th>状态</th>
+              <th>接入方式</th>
+              <th>备注/到期/模式</th>
+              <th title="该用户上传与下载合计">实时速度</th>
+              <th>上传 / 下载</th>
+              <th title="该用户本周期上传与下载之和">个人已用</th>
+              <th>总流量</th>
+              <th style="text-align:right">管理</th>
+            </tr>
+          </thead>
+          <tbody id="table-body">
+            <tr><td colspan="9" style="text-align:center;color:var(--muted);padding:40px">正在读取用户数据…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 2: DIRECT RULES (LEFT-RIGHT SPLIT) -->
+    <section class="view" id="tab-rules">
+      <div class="rules-head">
+        <div>
+          <h2 style="margin:0;font-size:18px">论文库与校园网直连规则</h2>
+          <div class="v-sub" style="margin-top:3px">规则直接内联进用户订阅配置 · 客户端自动或手动更新订阅时同步生效，零额外轮询开销</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <input type="file" id="dr-file-input" accept=".yaml,.yml,.csv,.json" hidden>
+          <button class="btn sm" type="button" id="dr-import-btn">导入规则</button>
+          <button class="btn sm" type="button" id="dr-export-csv-btn">导出 CSV</button>
+          <button class="btn sm" type="button" id="dr-export-json-btn">导出 JSON</button>
+        </div>
+      </div>
+
+      <div class="rules-split">
+        <div class="rules-nav" id="rules-nav">
+          <div class="v-sub" style="padding:12px">正在加载直连规则…</div>
+        </div>
+        <div class="rules-detail" id="rules-detail">
+          <div class="v-sub">请选择左侧分组查看明细</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: BILLING & SETTINGS -->
+    <section class="view" id="tab-settings">
+      <div class="settings-stack">
+        <form class="card-panel settings-card" id="settings-form">
+          <div class="settings-head">
+            <div class="settings-head-row">
+              <h2>账单周期与超额策略</h2>
+            </div>
+            <div class="v-sub">统一按北京时间（UTC+8）执行；修改账单日不会清零当前周期已用流量</div>
+          </div>
+
+          <div class="field">
+            <label for="set-quota-tb">服务器月流量上限（TB）</label>
+            <input class="input" id="set-quota-tb" type="number" min="0.01" step="0.01" value="4" inputmode="decimal" required>
+            <div class="help">所有不限额用户与管理员共享此月流量池，修改后立即更新控制台与订阅进度条。</div>
+          </div>
+
+          <div class="field">
+            <label for="set-reset-day">每月账单重置日（1–31，北京时间 UTC+8）</label>
+            <input class="input" id="set-reset-day" type="number" min="1" max="31" step="1" value="1" inputmode="numeric" required>
+            <div class="help">遇 2 月或小月自动按当月最后一天处理；修改账单日不会清零当前周期已用流量，新重置日从下个周期生效。</div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div style="font-size:13px;font-weight:600">超额自动停用普通用户</div>
+              <div class="v-sub">每 30 秒检查一次；开启后普通用户超额自动停用，下个账单日自动恢复（管理员不受影响）</div>
+            </div>
+            <button class="switch" type="button" id="set-auto-disable" role="switch" aria-checked="false" aria-label="超额自动停用普通用户"></button>
+          </div>
+
+          <div class="settings-foot between">
+            <span class="v-sub" id="settings-cycle-note">当前账单周期：—</span>
+            <button class="btn primary" type="submit" id="settings-submit">保存设置</button>
+          </div>
+        </form>
+
+        <form class="card-panel settings-card" id="night-free-form">
+          <div class="settings-head">
+            <div class="settings-head-row">
+              <h2>夜间校园网免费时段直连</h2>
+              <span class="badge" id="night-free-badge">已关闭</span>
+            </div>
+            <div class="v-sub">对所有「校园免流」订阅统一生效（北京时间UTC+8）；「科学上网」用户全天国内直连不受影响</div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div style="font-size:13px;font-weight:600">启用夜间免费时段自动直连与外网双栈择优</div>
+              <div class="v-sub">免费时段内国内网站与QQ/微信自动走本地DIRECT直连，外网自动放开IPv4+IPv6节点测速择优</div>
+            </div>
+            <button class="switch" type="button" id="set-night-enabled" role="switch" aria-checked="false" aria-label="启用夜间免费时段自动直连与外网双栈择优"></button>
+          </div>
+
+          <div class="field">
+            <label>校园网免费时间段（24小时制 HH:MM，支持跨午夜，北京时间UTC+8）</label>
+            <div class="speed-grid">
+              <div class="speed-sub">
+                <span>开始时间</span>
+                <input class="input" id="set-night-start" type="text" maxlength="5" value="00:00" placeholder="00:00" inputmode="numeric" autocomplete="off" required>
+              </div>
+              <div class="speed-sub">
+                <span>结束时间</span>
+                <input class="input" id="set-night-end" type="text" maxlength="5" value="05:00" placeholder="05:00" inputmode="numeric" autocomplete="off" required>
+              </div>
+            </div>
+            <div class="preset-row" id="night-presets">
+              <button class="preset-chip" type="button" data-night-start="00:00" data-night-end="05:00">00:00–05:00（默认）</button>
+              <button class="preset-chip" type="button" data-night-start="23:30" data-night-end="05:30">23:30–05:30</button>
+              <button class="preset-chip" type="button" data-night-start="23:00" data-night-end="06:00">23:00–06:00</button>
+            </div>
+          </div>
+
+          <div class="help" id="night-free-help">防计费安全缓冲：客户端每60秒自动同步，服务端实际于00:01开启直连、04:57提前3分钟切回纯IPv6免流，防止05:00计费恢复后偷跑校园网流量。首次升级后请让已导入旧订阅的客户端点一次「刷新订阅」（此后每天到点自动切换）；切回时Clash不会主动断开已建立的持续连接，请勿跨05:00挂单连接直连大文件下载。</div>
+
+          <div class="settings-foot">
+            <button class="btn primary" type="submit" id="night-submit">保存夜间直连设置</button>
+          </div>
+        </form>
+
+        <form class="card-panel settings-card" id="qos-form">
+          <div class="settings-head">
+            <div class="settings-head-row">
+              <h2>QoS 流量分级保障</h2>
+              <span class="badge" id="qos-tc-badge">检测中</span>
+            </div>
+            <div class="v-sub">基于 Linux HTB + prio + fq_codel，对 Hysteria2 与 TUIC 双协议统一调度</div>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <div style="font-size:13px;font-weight:600">启用三级 QoS 流量分级</div>
+              <div class="v-sub">开启后拥堵时严格按 管理员 &gt; 高级 &gt; 普通 优先发包；关闭则仅保留单用户限速</div>
+            </div>
+            <button class="switch on" type="button" id="set-qos-enabled" role="switch" aria-checked="true" aria-label="启用三级 QoS 流量分级"></button>
+          </div>
+
+          <div class="field">
+            <label for="set-qos-mbps">服务器出站总带宽基准（Mbps，10–10000）</label>
+            <input class="input" id="set-qos-mbps" type="number" min="10" max="10000" step="1" value="500" inputmode="numeric" required>
+            <div class="preset-row" id="qos-presets">
+              <button class="preset-chip" type="button" data-qos-mbps="200">200M</button>
+              <button class="preset-chip" type="button" data-qos-mbps="300">300M</button>
+              <button class="preset-chip" type="button" data-qos-mbps="500">500M</button>
+              <button class="preset-chip" type="button" data-qos-mbps="1000">1000M</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>流量分配权重挡位（高峰并发保底比例）</label>
+            <div class="qos-prof-grid" id="qos-profiles" role="group" aria-label="选择流量分配挡位">
+              <button class="qos-prof-btn active" type="button" data-qos-profile="balanced"><strong>均衡</strong><span>45 / 35 / 20%</span></button>
+              <button class="qos-prof-btn" type="button" data-qos-profile="admin_first"><strong>管理员优先</strong><span>60 / 25 / 15%</span></button>
+              <button class="qos-prof-btn" type="button" data-qos-profile="dual_high"><strong>高优双保</strong><span>40 / 45 / 15%</span></button>
+              <button class="qos-prof-btn" type="button" data-qos-profile="fair"><strong>多人平分</strong><span>34 / 33 / 33%</span></button>
+            </div>
+          </div>
+
+          <div style="display:grid;gap:8px">
+            <div class="qos-bar" aria-label="三级 QoS 保底带宽权重">
+              <div class="qos-seg admin" id="qos-seg-admin" style="width:45%"></div>
+              <div class="qos-seg vip" id="qos-seg-vip" style="width:35%"></div>
+              <div class="qos-seg std" id="qos-seg-std" style="width:20%"></div>
+            </div>
+            <div class="qos-legend">
+              <span><i class="qos-dot admin"></i><span id="qos-lbl-admin">管理员 45% (prio 0)</span></span>
+              <span><i class="qos-dot vip"></i><span id="qos-lbl-vip">高级 35% (prio 1)</span></span>
+              <span><i class="qos-dot std"></i><span id="qos-lbl-std">普通 20% (prio 2)</span></span>
+            </div>
+            <div class="help">未单独限速的所有用户（管理员 / 高级 / 普通）在空闲时段均可无限制跑满总带宽；晚高峰并发时按 管理员 &gt; 高级 &gt; 普通 严格优先发包；单独设置了个人网速上限的用户全天候不超过该上限。</div>
+          </div>
+
+          <div class="settings-foot">
+            <button class="btn primary" type="submit" id="qos-submit">保存 QoS 设置</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <!-- Right Slide-over Manage Drawer -->
+  <div class="drawer-mask" id="drawer-mask"></div>
+  <aside class="drawer" id="drawer" aria-label="管理用户" aria-hidden="true">
+    <div class="drawer-head">
+      <div style="min-width:0">
+        <strong style="font-size:17px;word-break:break-all" id="d-name">—</strong>
+        <div class="v-sub" id="d-role">—</div>
+      </div>
+      <button class="btn sm" type="button" id="d-close">关闭</button>
+    </div>
+
+    <form class="drawer-form" id="drawer-form">
+      <div class="admin-notice" id="d-admin-notice" style="display:none">
+        👑 管理员享有最高网络优先级（prio 0），不受网速上限、IP 分配、配额与到期限制。
+      </div>
+
+      <div class="form-section" id="d-sec-basic">
+        <div class="form-section-title">基础信息</div>
+        <div class="field">
+          <label for="d-note">备注</label>
+          <input class="input" id="d-note" maxlength="64" placeholder="例如：舍友小李">
+          <ul class="help-list">
+            <li>最多64字，展示在用户卡片顶部</li>
+          </ul>
+        </div>
+
+        <div class="field">
+          <label for="d-mode">订阅模式</label>
+          <select class="input" id="d-mode">
+            <option value="campus">校园免流</option>
+            <option value="normal">科学上网</option>
+          </select>
+          <ul class="help-list">
+            <li>校园免流：优先IPv6免流节点，内置QQ/微信分流</li>
+            <li>科学上网：全节点测速择优，国内直连、国外代理</li>
+            <li>两者共用同一订阅链接，切换后刷新订阅即生效</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="form-section" id="d-sec-quota">
+        <div class="form-section-title">配额管理</div>
+        <div class="field" id="d-quota-field">
+          <label for="d-quota">流量限额</label>
+          <input class="input" id="d-quota" type="number" min="0" step="0.1" inputmode="decimal" required>
+          <ul class="help-list">
+            <li>单位GB，填0表示不限量</li>
+            <li>修改额度不清零已用流量，调高后自动恢复超额停用</li>
+          </ul>
+        </div>
+
+        <div class="field" id="d-exp-field">
+          <label for="d-exp">到期日期</label>
+          <div class="input-row">
+            <input class="input date-trigger" id="d-exp" type="text" readonly placeholder="永不过期，点击选择日期" autocomplete="off">
+            <button class="btn sm" type="button" id="d-exp-clear">清除</button>
+          </div>
+          <ul class="help-list">
+            <li>按北京时间UTC+8计算且含当天，留空为永不过期</li>
+            <li>延长日期后，因到期停用的账号将自动恢复</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="form-section" id="d-sec-network">
+        <div class="form-section-title">网络策略</div>
+        <div class="field" id="d-priority-field">
+          <label for="d-priority">流量优先级</label>
+          <select class="input" id="d-priority">
+            <option value="standard">普通</option>
+            <option value="vip">高级 ⚡</option>
+          </select>
+          <ul class="help-list">
+            <li>普通：晚高峰拥堵时按权重让路</li>
+            <li>高级：晚高峰拥堵时优先保障发包</li>
+            <li>闲时两者均无权重限制，均可跑满可用带宽</li>
+          </ul>
+        </div>
+
+        <div class="field" id="d-speed-field">
+          <label>网速上限</label>
+          <div class="speed-grid">
+            <div class="speed-sub">
+              <span>下载上限</span>
+              <input class="input" id="d-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+            <div class="speed-sub">
+              <span>上传上限</span>
+              <input class="input" id="d-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+          </div>
+          <div class="preset-row" data-speed-target="d">
+            <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
+            <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
+            <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
+            <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
+            <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+          </div>
+          <ul class="help-list">
+            <li>单位Mbps，填0表示不限速</li>
+            <li id="d-speed-help">Hysteria2上下行原生硬限速，TUIC下载由Linux tc限速</li>
+          </ul>
+        </div>
+
+        <div class="field" id="d-ip-field">
+          <label>分配IP</label>
+          <div class="ip-pick-list" id="d-ip-list"></div>
+          <ul class="help-list">
+            <li>支持多选，全不选默认下发全部可用IP</li>
+            <li>勾选后仅下发所选节点，并绑定独立出站地址</li>
+          </ul>
+        </div>
+      </div>
+
+      <button class="btn primary" type="submit" id="d-save">保存资料修改</button>
+    </form>
+
+    <div class="danger-zone" id="d-danger-zone">
+      <div class="v-sub" style="font-weight:600;color:var(--text)">账号与凭证操作</div>
+      <div class="help" style="margin-top:-4px">重置后旧订阅链接与旧节点密码同时作废，外人将立刻断网。</div>
+      <button class="btn sm" type="button" id="d-reset-btn">重置订阅与密码</button>
+      <div class="danger-row">
+        <button class="btn sm" type="button" id="d-toggle-btn">停用该用户</button>
+        <button class="btn sm danger" type="button" id="d-delete-btn">删除该用户</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Create User Dialog -->
+  <dialog id="create-dialog">
+    <form class="dialog-body" id="create-form">
+      <h2 class="dialog-title">新建用户</h2>
+      <p class="dialog-copy">创建成功后自动生成独立订阅地址、Hysteria2与TUIC端口。</p>
+
+      <div class="form-section">
+        <div class="form-section-title">基础信息</div>
+        <div class="field">
+          <label for="c-username">用户名</label>
+          <input class="input" id="c-username" maxlength="32" pattern="[A-Za-z0-9_\-]{1,32}" autocomplete="off" placeholder="例如 alice" required>
+          <ul class="help-list">
+            <li>支持字母、数字、下划线与连字符，长度1–32位</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label for="c-note">备注</label>
+          <input class="input" id="c-note" maxlength="64" placeholder="例如：舍友小李">
+          <ul class="help-list">
+            <li>选填，最多64字，展示在用户卡片顶部</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label for="c-mode">订阅模式</label>
+          <select class="input" id="c-mode">
+            <option value="campus">校园免流</option>
+            <option value="normal">科学上网</option>
+          </select>
+          <ul class="help-list">
+            <li>校园免流：优先IPv6免流节点，内置QQ/微信分流</li>
+            <li>科学上网：全节点测速择优，国内直连、国外代理</li>
+            <li>两者共用同一订阅链接，切换后刷新订阅即生效</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">配额管理</div>
+        <div class="field">
+          <label for="c-quota">流量限额</label>
+          <input class="input" id="c-quota" type="number" min="0" step="0.1" value="100" inputmode="decimal" required>
+          <ul class="help-list">
+            <li>单位GB，填0表示不限量</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label for="c-exp">到期日期</label>
+          <div class="input-row">
+            <input class="input date-trigger" id="c-exp" type="text" readonly placeholder="永不过期，点击选择日期" autocomplete="off">
+            <button class="btn sm" type="button" id="c-exp-clear">清除</button>
+          </div>
+          <ul class="help-list">
+            <li>选填，按北京时间UTC+8计算且含当天，留空为永不过期</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <div class="form-section-title">网络策略</div>
+        <div class="field">
+          <label for="c-priority">流量优先级</label>
+          <select class="input" id="c-priority">
+            <option value="standard">普通</option>
+            <option value="vip">高级 ⚡</option>
+          </select>
+          <ul class="help-list">
+            <li>普通：晚高峰拥堵时按权重让路</li>
+            <li>高级：晚高峰拥堵时优先保障发包</li>
+            <li>闲时两者均无权重限制，均可跑满可用带宽</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label>网速上限</label>
+          <div class="speed-grid">
+            <div class="speed-sub">
+              <span>下载上限</span>
+              <input class="input" id="c-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+            <div class="speed-sub">
+              <span>上传上限</span>
+              <input class="input" id="c-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="Mbps">
+            </div>
+          </div>
+          <div class="preset-row" data-speed-target="c">
+            <button class="preset-chip" type="button" data-down="0" data-up="0">不限速</button>
+            <button class="preset-chip" type="button" data-down="50" data-up="20">50M / 20M</button>
+            <button class="preset-chip" type="button" data-down="100" data-up="50">100M / 50M</button>
+            <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
+            <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
+          </div>
+          <ul class="help-list">
+            <li>选填，单位Mbps，填0表示不限速</li>
+          </ul>
+        </div>
+        <div class="field">
+          <label>分配IP</label>
+          <div class="ip-pick-list" id="c-ip-list"></div>
+          <ul class="help-list">
+            <li>选填多选，全不选默认下发全部可用IP</li>
+            <li>勾选后仅下发所选节点，并绑定独立出站地址</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close="create-dialog">取消</button>
+        <button class="btn primary" type="submit" id="c-submit">创建用户</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Reset Credentials Confirmation Dialog -->
+  <dialog id="reset-dialog">
+    <div class="dialog-body">
+      <h2 class="dialog-title">重置订阅与密码</h2>
+      <p class="dialog-copy" id="reset-copy"></p>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close="reset-dialog">取消</button>
+        <button class="btn danger" type="button" id="reset-confirm">确认重置</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Reset Credentials Result Dialog -->
+  <dialog id="reset-result-dialog">
+    <div class="dialog-body">
+      <h2 class="dialog-title">新订阅已生成</h2>
+      <p class="dialog-copy" id="reset-result-copy">旧订阅地址与节点密码已立即失效，请将下方新订阅地址发给用户。</p>
+      <div class="mono-box" id="reset-result-url"></div>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close="reset-result-dialog">关闭</button>
+        <button class="btn primary" type="button" id="reset-result-copy-btn">复制新订阅</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Delete Confirmation Dialog -->
+  <dialog id="delete-dialog">
+    <div class="dialog-body">
+      <h2 class="dialog-title">删除用户</h2>
+      <p class="dialog-copy" id="delete-copy"></p>
+      <div class="dialog-actions">
+        <button class="btn" type="button" data-close="delete-dialog">取消</button>
+        <button class="btn danger" type="button" id="delete-confirm">确认删除</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Import Direct Rules Dialog -->
+  <dialog id="import-dialog" style="width:min(480px, calc(100% - 28px))">
+    <div class="dialog-body">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <h2 class="dialog-title" id="imp-title">导入直连规则（支持跨分组）</h2>
+        <button class="btn sm" type="button" data-close="import-dialog">关闭</button>
+      </div>
+      <p class="dialog-copy" id="imp-desc">支持一次导入全部 6 个分组，自动提取根域名去重；分组名可填中文或英文 ID，省略分组时默认归入当前分组。</p>
+      <div style="display:grid;gap:8px">
+        <div class="imp-box">
+          <strong>.csv（推荐 · 跨分组全量格式）</strong>
+          <div class="site-domain" style="margin-top:3px">group,domain,label,enabled<br>中文论文库,https://www.cnki.net,中国知网,1<br>custom,lib.neu.edu.cn,东北大学图书馆,1</div>
+        </div>
+        <div class="imp-box">
+          <strong>.json（本控制台「导出 JSON」全量备份）</strong>
+          <div class="site-domain" style="margin-top:3px">包含 6 个分组的预设开关状态与全部新增规则，可直接一键回导</div>
+        </div>
+        <div class="imp-box">
+          <strong>.yaml / .yml（Clash 规则文件，归入当前分组）</strong>
+          <div class="site-domain" style="margin-top:3px">- DOMAIN-SUFFIX,cnki.net<br>- DOMAIN,ieeexplore.ieee.org</div>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer;padding:8px 10px;border-radius:10px;background:var(--surface-2)">
+        <input type="checkbox" id="imp-overwrite" style="width:15px;height:15px;margin:0;accent-color:var(--accent)">
+        <span><strong>覆盖现有新增规则（整机还原）</strong><span class="v-sub" style="display:block;font-size:11px">不勾选则增量合并并更新同域名条目；勾选将清空原有新增规则并按文件还原</span></span>
+      </label>
+      <div class="dialog-actions" style="justify-content:space-between">
+        <button class="btn sm" type="button" id="imp-csv-tpl-btn">下载 CSV 模板</button>
+        <button class="btn primary sm" type="button" id="imp-pick-file-btn">选择文件导入</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" aria-live="polite"></div>
+
+  <script type="module" src="/admin/static/js/main.js"></script>
+</body>
+</html>

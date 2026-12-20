@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import io
 import json
 import subprocess
 import tempfile
@@ -14,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import panel
-from panel import auth, clash, cli, db, monitor, netops, policy, rules, sysops, web
+from panel import _runtime, auth, clash, cli, db, monitor, netops, policy, rules, sysops, web
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PANEL_DIR = PROJECT_ROOT / "panel"
@@ -52,12 +53,19 @@ class TestBatch1Features(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
+        self._orig_compat_globals = _runtime._COMPAT_GLOBALS
+        self._orig_compat_originals = dict(_runtime._COMPAT_ORIGINALS)
+        _runtime._COMPAT_GLOBALS = None
+        _runtime._COMPAT_ORIGINALS.clear()
         self.orig = {
             "WORK_DIR": db.WORK_DIR,
             "CONF_DIR": db.CONF_DIR,
             "SUBSCRIBE_DIR": db.SUBSCRIBE_DIR,
             "USERS_DIR": db.USERS_DIR,
             "DB_PATH": db.DB_PATH,
+            "SING_BOX": db.SING_BOX,
+            "WEB_DIR": db.WEB_DIR,
+            "ADMIN_PAGE_PATH": db.ADMIN_PAGE_PATH,
             "DRY_RUN": db.DRY_RUN,
         }
         db.WORK_DIR = self.root
@@ -65,6 +73,9 @@ class TestBatch1Features(unittest.TestCase):
         db.SUBSCRIBE_DIR = self.root / "subscribe"
         db.USERS_DIR = self.root / "users"
         db.DB_PATH = self.root / "users.db"
+        db.SING_BOX = self.root / "sing-box"
+        db.WEB_DIR = self.root / "web"
+        db.ADMIN_PAGE_PATH = self.root / "admin-page.html"
         db.DRY_RUN = True
         db.CONF_DIR.mkdir(parents=True, exist_ok=True)
         db.SUBSCRIBE_DIR.mkdir(parents=True, exist_ok=True)
@@ -124,13 +135,20 @@ class TestBatch1Features(unittest.TestCase):
         netops._stack_window.clear()
         netops._last_access_stack.clear()
         netops._last_family_counters = {}
+        monitor._speed_sample = None
+        monitor._cpu_sample = None
+        web._active_collector = None
 
     def tearDown(self) -> None:
         for k, v in self.orig.items():
             setattr(db, k, v)
+        _runtime._COMPAT_GLOBALS = self._orig_compat_globals
+        _runtime._COMPAT_ORIGINALS.clear()
+        _runtime._COMPAT_ORIGINALS.update(self._orig_compat_originals)
         netops.EXTRA_INBOUND_BUILDERS.clear()
         clash.EXTERNAL_NODE_HOOKS.clear()
         clash.EXTRA_PROXY_GROUP_HOOKS.clear()
+        web._active_collector = None
         self._tmp.cleanup()
 
     def test_bt_block_route_generated_on_render_inbounds(self) -> None:
@@ -278,6 +296,204 @@ class TestBatch1Features(unittest.TestCase):
             self.assertTrue((db.CONF_DIR / f"32_sbuser_{admin['id']}_vless_inbounds.json").is_file())
             proxies_txt = (db.USERS_DIR / admin["token"] / "proxies").read_text(encoding="utf-8")
             self.assertIn("jp-relay", proxies_txt)
+
+    def test_firewall_allow_chain_lifecycle_no_ufw_or_firewall_cmd(self) -> None:
+        with contextlib.closing(db.connect()) as conn:
+            cli.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            cli.cmd_add(conn, argparse.Namespace(username="alice", quota_gb="50"))
+            admin = db.get_user(conn, "admin")
+            alice = db.get_user(conn, "alice")
+            expected_ports = [int(admin["port"]), int(alice["port"])]
+
+        def run_phase(action):
+            cmds: list[list[str]] = []
+
+            def fake_run(cmd, *, check=True, capture=False):
+                cmds.append(list(cmd))
+                if cmd[0] in ("iptables", "ip6tables") and ("-nL" in cmd or "-C" in cmd):
+                    return subprocess.CompletedProcess(cmd, 1, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            def fake_exists(name: str) -> bool:
+                return name not in ("tc", "ip")
+
+            db.DRY_RUN = False
+            with mock.patch.object(db, "command_exists", side_effect=fake_exists), mock.patch.object(
+                db, "run", side_effect=fake_run
+            ):
+                action()
+            self.assertFalse(
+                any(c[0] in ("ufw", "firewall-cmd") for c in cmds),
+                f"Legacy firewall tool invoked: {cmds}",
+            )
+            return cmds
+
+        with contextlib.closing(db.connect()) as conn:
+            # 1. apply_runtime() -> sync_firewall_allow_rules
+            with mock.patch.object(
+                netops, "sync_firewall_allow_rules", wraps=netops.sync_firewall_allow_rules
+            ) as sync_spy:
+                cmds_apply = run_phase(lambda: sysops.apply_runtime(conn))
+                sync_spy.assert_called_once()
+            for port in expected_ports:
+                self.assertTrue(
+                    any(
+                        c[:4] == ["iptables", "-A", netops.FIREWALL_ALLOW_CHAIN, "-p"]
+                        and str(port) in c
+                        for c in cmds_apply
+                    )
+                )
+
+            # 2. cmd_init() -> sync_firewall_allow_rules
+            with mock.patch.object(
+                netops, "sync_firewall_allow_rules", wraps=netops.sync_firewall_allow_rules
+            ) as sync_spy:
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    cmds_init = run_phase(lambda: cli.cmd_init(conn, argparse.Namespace()))
+                sync_spy.assert_called_once()
+            self.assertTrue(any(netops.FIREWALL_ALLOW_CHAIN in c for c in cmds_init))
+
+            # 3. collect_usage() reboot recovery -> sync_firewall_allow_rules
+            with mock.patch.object(
+                netops, "sync_firewall_allow_rules", wraps=netops.sync_firewall_allow_rules
+            ) as sync_spy:
+                cmds_collect = run_phase(lambda: monitor.collect_usage(conn))
+                sync_spy.assert_called_once()
+            self.assertTrue(any(netops.FIREWALL_ALLOW_CHAIN in c for c in cmds_collect))
+
+            # 4. cmd_cleanup() -> remove_firewall_allow_rules
+            with mock.patch.object(
+                netops, "remove_firewall_allow_rules", wraps=netops.remove_firewall_allow_rules
+            ) as rm_spy:
+                cmds_cleanup = run_phase(lambda: cli.cmd_cleanup(conn, argparse.Namespace()))
+                rm_spy.assert_called_once()
+            for tool in ("iptables", "ip6tables"):
+                self.assertIn([tool, "-F", netops.FIREWALL_ALLOW_CHAIN], cmds_cleanup)
+                self.assertIn([tool, "-X", netops.FIREWALL_ALLOW_CHAIN], cmds_cleanup)
+
+        # 5. firewall_backend/open/close use iptables + SB_USER_ALLOW only
+        self.assertEqual(netops.firewall_backend(), "iptables")
+        cmds_single = run_phase(lambda: (netops.firewall_open(31234), netops.firewall_close(31234)))
+        self.assertTrue(any("31234" in c and netops.FIREWALL_ALLOW_CHAIN in c for c in cmds_single))
+
+    def test_sbu_in_precedes_sb_user_allow_in_input_chain(self) -> None:
+        cmds: list[list[str]] = []
+
+        def fake_run_hooked(cmd, *, check=True, capture=False):
+            cmds.append(list(cmd))
+            if cmd[1:4] == ["-C", "INPUT", "-j"] and cmd[4] == netops.COUNTER_IN:
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            if "-nL" in cmd or "-C" in cmd:
+                return subprocess.CompletedProcess(cmd, 1, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        db.DRY_RUN = False
+        with mock.patch.object(db, "command_exists", return_value=True), mock.patch.object(
+            db, "run", side_effect=fake_run_hooked
+        ):
+            netops.ensure_firewall_allow_chain("iptables")
+        self.assertIn(["iptables", "-I", "INPUT", "2", "-j", netops.FIREWALL_ALLOW_CHAIN], cmds)
+
+        # When SB_USER_ALLOW precedes SBU_IN in INPUT, sync_counter_rules re-inserts SBU_IN at INPUT 1
+        db.DRY_RUN = True
+        with contextlib.closing(db.connect()) as conn:
+            cli.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            sync_cmds: list[list[str]] = []
+
+            def fake_run_reorder(cmd, *, check=True, capture=False):
+                sync_cmds.append(list(cmd))
+                if cmd[1:3] == ["-S", "INPUT"]:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        0,
+                        "-P INPUT ACCEPT\n"
+                        f"-A INPUT -j {netops.FIREWALL_ALLOW_CHAIN}\n"
+                        f"-A INPUT -j {netops.COUNTER_IN}\n",
+                        "",
+                    )
+                if cmd[1:4] == ["-C", "INPUT", "-j"]:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                if "-nL" in cmd:
+                    return subprocess.CompletedProcess(cmd, 0, "", "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            db.DRY_RUN = False
+            with mock.patch.object(db, "command_exists", return_value=True), mock.patch.object(
+                db, "run", side_effect=fake_run_reorder
+            ):
+                netops.sync_counter_rules(conn)
+
+            for tool in ("iptables", "ip6tables"):
+                self.assertIn([tool, "-D", "INPUT", "-j", netops.COUNTER_IN], sync_cmds)
+                self.assertIn([tool, "-I", "INPUT", "1", "-j", netops.COUNTER_IN], sync_cmds)
+
+    def test_reload_sing_box_requires_systemctl_and_never_calls_rc_service(self) -> None:
+        cmds: list[list[str]] = []
+
+        def fake_run(cmd, *, check=True, capture=False):
+            cmds.append(list(cmd))
+            if cmd == ["systemctl", "reload", "sing-box"]:
+                return subprocess.CompletedProcess(cmd, 1, "", "reload unsupported")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        db.DRY_RUN = False
+        # Missing systemctl raises ManagerError and never calls rc-service
+        with mock.patch.object(
+            db, "command_exists", side_effect=lambda name: name == "rc-service"
+        ), mock.patch.object(db, "run", side_effect=fake_run):
+            with self.assertRaises(db.ManagerError):
+                sysops.reload_sing_box()
+        self.assertEqual(cmds, [])
+
+        # Present systemctl tries reload then restart, never rc-service
+        with mock.patch.object(db, "command_exists", return_value=True), mock.patch.object(
+            db, "run", side_effect=fake_run
+        ):
+            sysops.reload_sing_box()
+        self.assertEqual(
+            cmds,
+            [
+                ["systemctl", "reload", "sing-box"],
+                ["systemctl", "restart", "sing-box"],
+            ],
+        )
+        self.assertFalse(any(c[0] == "rc-service" for c in cmds))
+
+    def test_cmd_cleanup_skips_policy_enforcement_and_never_restarts_sing_box(self) -> None:
+        with contextlib.closing(db.connect()) as conn:
+            cli.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
+            cli.cmd_add(conn, argparse.Namespace(username="expired_u", quota_gb="50"))
+            conn.execute(
+                "UPDATE users SET expires_at='2020-01-01', enabled=1 WHERE username='expired_u'"
+            )
+            conn.commit()
+
+            db.DRY_RUN = False
+            with mock.patch.object(netops, "read_counters", return_value=({}, set())), mock.patch.object(
+                sysops, "apply_runtime"
+            ) as apply_mock, mock.patch.object(
+                sysops, "reload_sing_box"
+            ) as reload_mock, mock.patch.object(
+                netops, "sync_firewall_allow_rules"
+            ) as sync_fw_mock, mock.patch.object(
+                netops, "sync_counter_rules"
+            ) as sync_cnt_mock, mock.patch.object(
+                netops, "remove_firewall_allow_rules"
+            ) as rm_fw_mock, mock.patch.object(
+                netops, "remove_counter_rules"
+            ) as rm_cnt_mock, mock.patch.object(
+                netops, "remove_tuic_tc_limits"
+            ) as rm_tc_mock:
+                cli.cmd_cleanup(conn, argparse.Namespace())
+
+            apply_mock.assert_not_called()
+            reload_mock.assert_not_called()
+            sync_fw_mock.assert_not_called()
+            sync_cnt_mock.assert_not_called()
+            rm_fw_mock.assert_called_once()
+            rm_cnt_mock.assert_called_once()
+            rm_tc_mock.assert_called_once()
 
 
 if __name__ == "__main__":

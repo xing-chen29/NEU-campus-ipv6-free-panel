@@ -750,40 +750,52 @@ def build_personal_status_items(
             "ipv6": "IPv6",
             "dual": "双栈",
         }
-        stack_label = stack_label_map.get(effective_stack, "IPv4 / IPv6 / 双栈")
-        return [
+        stack_label = stack_label_map.get(effective_stack, "待连接 (双栈就绪)")
+        items = [
             "🌐 当前模式: 科学上网 (双栈择优)",
             f"📡 当前接入: {stack_label}",
             usage_line,
             expiry_line,
         ]
-
-    # campus mode: IPv4 warning + night-free status
-    if effective_stack in ("ipv4", "dual"):
-        stack_line = "⚠️ 警告: 检测到IPv4流量!"
     else:
-        stack_line = "📡 当前接入: 纯IPv6免流 (安全)"
+        # campus mode: IPv4 warning + night-free status (effective buffered window)
+        if effective_stack in ("ipv4", "dual"):
+            stack_line = "⚠️ 警告: 检测到IPv4流量!"
+        else:
+            stack_line = "📡 当前接入: 纯IPv6免流 (安全)"
 
-    night_line = "🌙 夜间直连: 未开启"
-    if conn is not None:
+        night_line = "🌙 夜间直连: 未开启"
+        if conn is not None:
+            try:
+                nf = rt.night_free_status(conn)
+                if nf.get("enabled"):
+                    eff_start = nf.get("effective_start") or nf.get("start", rt.DEFAULT_NIGHT_FREE_START)
+                    eff_end = nf.get("effective_end") or nf.get("end", rt.DEFAULT_NIGHT_FREE_END)
+                    if nf.get("active"):
+                        night_line = f"🌙 夜间直连: 生效中 ({eff_start}-{eff_end})"
+                    else:
+                        night_line = f"🌙 夜间直连: 已开启 ({eff_start}-{eff_end})"
+            except Exception:
+                pass
+
+        items = [
+            stack_line,
+            night_line,
+            usage_line,
+            expiry_line,
+        ]
+
+    # Admin-only server monthly pool summary (0.1 GB rounding; never leaked to non-admins)
+    if row["is_admin"] and conn is not None:
         try:
-            nf = rt.night_free_status(conn)
-            if nf.get("enabled"):
-                start = nf.get("start", rt.DEFAULT_NIGHT_FREE_START)
-                end = nf.get("end", rt.DEFAULT_NIGHT_FREE_END)
-                if nf.get("active"):
-                    night_line = f"🌙 夜间直连: 生效中 ({start}-{end})"
-                else:
-                    night_line = f"🌙 夜间直连: 已开启 ({start}-{end})"
+            everyone = rt.all_users(conn)
+            server_used = sum(int(u["upload_bytes"]) + int(u["download_bytes"]) for u in everyone)
+            server_quota = int(rt.server_monthly_quota(conn))
+            items.append(f"🖥️ 全服月池: {_fmt_gb_1dp(server_used)} / {_fmt_gb_1dp(server_quota)}")
         except Exception:
             pass
 
-    return [
-        stack_line,
-        night_line,
-        usage_line,
-        expiry_line,
-    ]
+    return items
 
 
 def add_personal_status_group(

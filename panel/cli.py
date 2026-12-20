@@ -67,9 +67,8 @@ def cmd_init(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
     if rt.all_users(conn):
         rt.render_inbounds(conn)
         rt.render_subscriptions(conn)
-    for row in rt.active_users(conn):
-        for port in rt.user_ports(row):
-            rt.firewall_open(port)
+    udp_ports, tcp_ports = rt.active_firewall_ports(conn)
+    rt.sync_firewall_allow_rules(udp_ports, tcp_ports=tcp_ports)
     rt.sync_counter_rules(conn)
     rt.sync_qos_and_tc_limits(conn)
     rt.validate_and_reload()
@@ -173,9 +172,24 @@ def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
             print("     获取一次性登录链接：sb-user login-url")
 
 
-def cmd_list(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
+def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     rt.collect_usage(conn)
     rows = rt.all_users(conn)
+    if getattr(args, "json", False):
+        monthly_quota = rt.server_monthly_quota(conn)
+        payload = {
+            "traffic_month": rt.current_billing_cycle(conn),
+            "server_monthly_quota_bytes": monthly_quota,
+            "totals": {
+                "user_count": len(rows),
+                "upload_bytes": sum(int(r["upload_bytes"]) for r in rows),
+                "download_bytes": sum(int(r["download_bytes"]) for r in rows),
+                "used_bytes": sum(int(r["upload_bytes"]) + int(r["download_bytes"]) for r in rows),
+            },
+            "users": [rt.web_user_payload(r, rows, monthly_quota) for r in rows],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
     if not rows:
         print("还没有用户。第一个创建的用户将成为管理员。")
         return
@@ -188,7 +202,17 @@ def cmd_list(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
 
 def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     rt.collect_usage(conn)
-    rt.print_user(rt.get_user(conn, args.username), include_secret=True)
+    row = rt.get_user(conn, args.username)
+    if getattr(args, "json", False):
+        rows = rt.all_users(conn)
+        monthly_quota = rt.server_monthly_quota(conn)
+        payload = rt.web_user_payload(row, rows, monthly_quota)
+        payload["password"] = row["password"]
+        if row["tuic_port"] and rt.find_base_tuic_config() is not None:
+            payload["tuic_uuid"] = rt.tuic_uuid(row)
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+    rt.print_user(row, include_secret=True)
 
 
 def cmd_quota(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -284,12 +308,29 @@ def cmd_render(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
 
 
 def cmd_cleanup(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
-    rt.collect_usage(conn, render=False)
-    for row in rt.all_users(conn):
-        for port in rt.user_ports(row, include_stale_tuic=True):
-            rt.firewall_close(port)
+    rt.collect_usage(conn, render=False, enforce_policy=False)
+    rt.remove_firewall_allow_rules()
     rt.remove_counter_rules()
     rt.remove_tuic_tc_limits()
+
+
+def cmd_health(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
+    report = rt.run_health_check(conn)
+    if getattr(args, "json", False):
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return
+    for item in report["checks"]:
+        mark = "OK" if item["ok"] else "WARN"
+        print(f"[{mark:<4}] {item['name']}：{item['detail']}")
+    print(f"汇总：{report['passed']}/{report['total']} 项通过")
+
+
+def cmd_backup(_conn: sqlite3.Connection, args: argparse.Namespace) -> None:
+    result = rt.export_backup_archive(getattr(args, "out", None))
+    if getattr(args, "json", False):
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+    print(f"备份已生成：{result['path']}（{rt.fmt_traffic(int(result['size_bytes']))}）")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -299,9 +340,11 @@ def build_parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", help="创建用户；第一个用户自动成为管理员")
     add.add_argument("username")
     add.add_argument("quota_gb", help="流量额度，单位 GB；0 表示不限量")
-    sub.add_parser("list", help="列出全部用户和总流量")
+    list_p = sub.add_parser("list", help="列出全部用户和总流量")
+    list_p.add_argument("--json", action="store_true", help="输出JSON格式")
     show = sub.add_parser("show", help="查看用户、密码和订阅 URL")
     show.add_argument("username")
+    show.add_argument("--json", action="store_true", help="输出JSON格式")
     quota = sub.add_parser("quota", help="修改用户流量额度")
     quota.add_argument("username")
     quota.add_argument("quota_gb")
@@ -322,6 +365,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("cleanup", help=argparse.SUPPRESS)
     sub.add_parser("render", help="重建全部用户配置")
     sub.add_parser("login-url", help="生成 5 分钟有效的一次性管理员网页登录链接")
+    sub.add_parser("menu", help="进入交互式管理员终端控制台")
+    health = sub.add_parser("health", help="执行系统健康体检")
+    health.add_argument("--json", action="store_true", help="输出JSON格式")
+    backup = sub.add_parser("backup", help="导出一致性备份包")
+    backup.add_argument("--out", default="", help="自定义输出 tar.gz 路径")
+    backup.add_argument("--json", action="store_true", help="输出JSON格式")
     web = sub.add_parser("web", help="运行仅限本机访问的管理员网页后端")
     web.add_argument("--port", type=int, default=rt.WEB_PORT)
     return parser
@@ -353,6 +402,9 @@ def main() -> int:
                     "cleanup": rt.cmd_cleanup,
                     "render": rt.cmd_render,
                     "login-url": rt.cmd_login_url,
+                    "menu": rt.cmd_menu,
+                    "health": rt.cmd_health,
+                    "backup": rt.cmd_backup,
                 }
                 handlers[args.command](conn, args)
         return 0
@@ -360,6 +412,6 @@ def main() -> int:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
 
-__all__ = ['cmd_login_url', 'cmd_init', 'cmd_add', 'print_user', 'cmd_list', 'cmd_show', 'cmd_quota', 'cmd_reset', 'cmd_toggle', 'cmd_delete', 'cmd_rotate', 'cmd_collect', 'cmd_render', 'cmd_cleanup', 'build_parser', 'main']
+__all__ = ['cmd_login_url', 'cmd_init', 'cmd_add', 'print_user', 'cmd_list', 'cmd_show', 'cmd_quota', 'cmd_reset', 'cmd_toggle', 'cmd_delete', 'cmd_rotate', 'cmd_collect', 'cmd_render', 'cmd_cleanup', 'cmd_health', 'cmd_backup', 'build_parser', 'main']
 
 _runtime.register_module('cli', sys.modules[__name__], __all__)

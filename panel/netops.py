@@ -346,56 +346,61 @@ def user_ports(row: sqlite3.Row, *, include_stale_tuic: bool = False) -> list[in
     return ports
 
 
+def active_firewall_ports(conn: sqlite3.Connection) -> tuple[list[int], list[int]]:
+    udp_ports: list[int] = []
+    tcp_ports: list[int] = []
+    for row in rt.active_users(conn):
+        udp_ports.extend(rt.user_ports(row))
+        if "tcp_port" in row.keys() and row["tcp_port"]:
+            tcp_port = int(row["tcp_port"])
+            if tcp_port > 0:
+                tcp_ports.append(tcp_port)
+    return udp_ports, tcp_ports
+
+
 def firewall_backend() -> str:
-    if rt.command_exists("ufw"):
-        result = rt.run(["ufw", "status"], check=False, capture=True)
-        if re.search(r"^Status:\s+active", result.stdout, re.MULTILINE | re.IGNORECASE):
-            return "ufw"
-    if rt.command_exists("firewall-cmd"):
-        result = rt.run(["firewall-cmd", "--state"], check=False, capture=True)
-        if result.returncode == 0:
-            return "firewalld"
     return "iptables"
 
 
 def firewall_open(port: int) -> None:
     if rt.DRY_RUN:
         return
-    backend = rt.firewall_backend()
-    if backend == "ufw":
-        rt.run(["ufw", "allow", f"{port}/udp", "comment", f"Sing-box multi-user {port}"], check=False)
-    elif backend == "firewalld":
-        rt.run(["firewall-cmd", "--zone=public", f"--add-port={port}/udp", "--permanent"], check=False)
-        rt.run(["firewall-cmd", "--reload"], check=False)
-    else:
-        for tool in ("iptables", "ip6tables"):
-            if not rt.command_exists(tool):
-                continue
-            comment = f"Sing-box multi-user {port}"
-            rule = ["INPUT", "-p", "udp", "--dport", str(port), "-m", "comment", "--comment", comment, "-j", "ACCEPT"]
-            if rt.run([tool, "-C", *rule], check=False).returncode != 0:
-                rt.run([tool, "-A", *rule], check=False)
+    for tool in ("iptables", "ip6tables"):
+        if not rt.command_exists(tool):
+            continue
+        if rt.run([tool, "-nL", rt.FIREWALL_ALLOW_CHAIN], check=False).returncode != 0:
+            rt.run([tool, "-N", rt.FIREWALL_ALLOW_CHAIN], check=False)
+        if rt.run([tool, "-C", "INPUT", "-j", rt.FIREWALL_ALLOW_CHAIN], check=False).returncode != 0:
+            pos = (
+                "2"
+                if rt.run([tool, "-C", "INPUT", "-j", rt.COUNTER_IN], check=False).returncode == 0
+                else "1"
+            )
+            rt.run([tool, "-I", "INPUT", pos, "-j", rt.FIREWALL_ALLOW_CHAIN], check=False)
+        comment = f"Sing-box multi-user {port}"
+        rule = [
+            rt.FIREWALL_ALLOW_CHAIN, "-p", "udp", "--dport", str(port),
+            "-m", "comment", "--comment", comment, "-j", "ACCEPT",
+        ]
+        if rt.run([tool, "-C", *rule], check=False).returncode != 0:
+            rt.run([tool, "-A", *rule], check=False)
 
 
 def firewall_close(port: int) -> None:
     if rt.DRY_RUN:
         return
-    backend = rt.firewall_backend()
-    if backend == "ufw":
-        rt.run(["ufw", "--force", "delete", "allow", f"{port}/udp"], check=False)
-    elif backend == "firewalld":
-        rt.run(["firewall-cmd", "--zone=public", f"--remove-port={port}/udp", "--permanent"], check=False)
-        rt.run(["firewall-cmd", "--reload"], check=False)
-    else:
-        for tool in ("iptables", "ip6tables"):
-            if not rt.command_exists(tool):
-                continue
-            comment = f"Sing-box multi-user {port}"
-            rule = ["INPUT", "-p", "udp", "--dport", str(port), "-m", "comment", "--comment", comment, "-j", "ACCEPT"]
-            for _ in range(64):
-                if rt.run([tool, "-C", *rule], check=False).returncode != 0:
-                    break
-                rt.run([tool, "-D", *rule], check=False)
+    for tool in ("iptables", "ip6tables"):
+        if not rt.command_exists(tool):
+            continue
+        comment = f"Sing-box multi-user {port}"
+        rule = [
+            rt.FIREWALL_ALLOW_CHAIN, "-p", "udp", "--dport", str(port),
+            "-m", "comment", "--comment", comment, "-j", "ACCEPT",
+        ]
+        for _ in range(64):
+            if rt.run([tool, "-C", *rule], check=False).returncode != 0:
+                break
+            rt.run([tool, "-D", *rule], check=False)
 
 
 def ensure_chain(tool: str, chain: str, hook: str) -> None:
@@ -408,12 +413,48 @@ def ensure_chain(tool: str, chain: str, hook: str) -> None:
     rt.run([tool, "-F", chain])
 
 
+def _input_chain_targets(tool: str) -> list[str]:
+    res = rt.run([tool, "-S", "INPUT"], check=False, capture=True)
+    lines = res.stdout.splitlines() if res.returncode == 0 and res.stdout else []
+    if not lines:
+        save_tool = f"{tool}-save"
+        if rt.command_exists(save_tool):
+            save_res = rt.run([save_tool, "-t", "filter"], check=False, capture=True)
+            if save_res.returncode == 0 and save_res.stdout:
+                lines = save_res.stdout.splitlines()
+    targets: list[str] = []
+    for line in lines:
+        match = re.match(r"^-A\s+INPUT\b.*?\s-j\s+(\S+)", line.strip())
+        if match:
+            targets.append(match.group(1))
+    return targets
+
+
+def _ensure_counter_before_allow(tool: str) -> None:
+    if rt.DRY_RUN:
+        return
+    targets = _input_chain_targets(tool)
+    if not targets:
+        return
+    allow_idx = [i for i, target in enumerate(targets) if target == rt.FIREWALL_ALLOW_CHAIN]
+    if not allow_idx:
+        return
+    counter_idx = [i for i, target in enumerate(targets) if target == rt.COUNTER_IN]
+    if not counter_idx or min(allow_idx) < min(counter_idx) or len(counter_idx) > 1:
+        for _ in range(len(counter_idx)):
+            if rt.run([tool, "-C", "INPUT", "-j", rt.COUNTER_IN], check=False).returncode != 0:
+                break
+            rt.run([tool, "-D", "INPUT", "-j", rt.COUNTER_IN], check=False)
+        rt.run([tool, "-I", "INPUT", "1", "-j", rt.COUNTER_IN])
+
+
 def sync_counter_rules(conn: sqlite3.Connection) -> None:
     users = rt.active_users(conn)
     for tool in ("iptables", "ip6tables"):
         if not rt.command_exists(tool):
             continue
         rt.ensure_chain(tool, rt.COUNTER_IN, "INPUT")
+        _ensure_counter_before_allow(tool)
         rt.ensure_chain(tool, rt.COUNTER_OUT, "OUTPUT")
         for row in users:
             for port in rt.user_ports(row):
@@ -762,7 +803,18 @@ def ensure_bt_block_route() -> Path:
 
 def ensure_firewall_allow_chain(tool: str) -> None:
     """Create/flush our isolated INPUT allow chain without touching UFW/SSH rules."""
-    rt.ensure_chain(tool, FIREWALL_ALLOW_CHAIN, "INPUT")
+    if not rt.command_exists(tool):
+        return
+    if rt.run([tool, "-nL", rt.FIREWALL_ALLOW_CHAIN], check=False).returncode != 0:
+        rt.run([tool, "-N", rt.FIREWALL_ALLOW_CHAIN])
+    if rt.run([tool, "-C", "INPUT", "-j", rt.FIREWALL_ALLOW_CHAIN], check=False).returncode != 0:
+        pos = (
+            "2"
+            if rt.run([tool, "-C", "INPUT", "-j", rt.COUNTER_IN], check=False).returncode == 0
+            else "1"
+        )
+        rt.run([tool, "-I", "INPUT", pos, "-j", rt.FIREWALL_ALLOW_CHAIN])
+    rt.run([tool, "-F", rt.FIREWALL_ALLOW_CHAIN])
 
 
 def sync_firewall_allow_rules(
@@ -821,7 +873,7 @@ __all__ = [
     'find_base_tuic_config', 'render_inbounds', 'render_bt_block_route',
     'ensure_bt_block_route', 'lock_base_inbound', 'lock_base_hy2_inbound',
     'lock_base_tuic_inbound', 'is_port_available', 'allocate_port',
-    'allocate_tuic_port', 'ensure_tuic_ports', 'user_ports', 'firewall_backend',
+    'allocate_tuic_port', 'ensure_tuic_ports', 'user_ports', 'active_firewall_ports', 'firewall_backend',
     'firewall_open', 'firewall_close', 'ensure_chain',
     'ensure_firewall_allow_chain', 'sync_firewall_allow_rules',
     'remove_firewall_allow_rules', 'sync_counter_rules', 'remove_counter_rules',

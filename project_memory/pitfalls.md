@@ -1,59 +1,61 @@
 # 项目专属坑点与排查手册
 
-记录开发和实机运维中真实踩过的坑，后续修 Bug 或部署前先对照核查。
+记录开发和实机运维中真实踩过的坑，后续修Bug或部署前先对照核查。
 
-## 1. VPS 为 Python 3.8.2（Ubuntu 20.04）
-- **现象**：在本地 Python 3.11+ 能跑的语法放到 VPS 上直接 `SyntaxError` / `AttributeError` / `TypeError`。
-- **规避**：`sb-user.py` 顶部虽有 `from __future__ import annotations`，但运行时严禁使用 Python 3.9+/3.10+ 特性（如 `str.removeprefix`、`match/case`、`isinstance(x, A | B)`、`list[str]` 运行时构造等）。
+## 1. VPS为Python 3.8.2（Ubuntu 20.04兼容底线）
+- **现象**：在本地Python 3.11+能跑的语法放到Ubuntu 20.04 VPS上直接`SyntaxError` / `AttributeError` / `TypeError`。
+- **规避**：`sb-user.py`与`panel/*.py`顶部虽有`from __future__ import annotations`，但运行时严禁使用Python 3.9+/3.10+特性（如`str.removeprefix`、`match/case`、`isinstance(x, A | B)`、`list[str]`运行时构造等）。每次提交必须跑`ast.parse(..., feature_version=(3, 8))`。
 
-## 2. Nginx 使用独立配置文件启动
-- **现象**：直接跑 `nginx -s reload` 或 `systemctl reload nginx` 可能报找不到配置或没重载到目标端口。
-- **规避**：本项目 Nginx 以 `nginx -c /etc/sing-box/nginx.conf` 独立运行，测试和重载配置必须显式带 `-c /etc/sing-box/nginx.conf`。
+## 2. 独立Nginx服务（`sb-user-nginx.service`）与`Type=forking`
+- **现象**：直接跑`nginx -s reload`或`systemctl reload nginx`会报错或未重载到目标端口；systemd中若错误配置为`Type=simple`则Nginx守护进程fork后会被判定退出。
+- **规避**：安装脚本会禁用宿主默认`nginx.service`，并创建`sb-user-nginx.service`（`Type=forking`、`PIDFile=/etc/sing-box/nginx.pid`、`ExecStart=/usr/sbin/nginx -c /etc/sing-box/nginx.conf`）；手动检查与重载必须显式带`-c /etc/sing-box/nginx.conf`或操作`sb-user-nginx.service`。
 
-## 3. 经由 VPS 自身代理访问 `/admin` 时的假性 409 / 404
-- **根因**：如果写操作接口内同步执行 `systemctl reload sing-box`，代理连接会在 HTTP 响应发完前被切断，浏览器/代理重放请求就会撞上已创建（409）或已删除（404）。
-- **规避**：所有写接口触发重载必须走 `schedule_deferred_sing_box_reload()`（0.35s 延迟），不要改回同步 reload。
+## 3. Nginx代理头与本机隧道免密边界（`X-Real-IP` / `X-Forwarded-For`）
+- **现象**：`sb-user-web.service`仅监听`127.0.0.1:18081`，对`127.0.0.1`直接SSH隧道访问允许免密进入（`_is_direct_local_tunnel()`）。若Nginx反代`/admin`时漏设`X-Real-IP`或`X-Forwarded-For`，外部经过Nginx转发的请求在后端看来也是来自`127.0.0.1`且无代理头，会直接绕过登录认证！
+- **规避**：`nginx.conf`的`/admin`与`/user` location必须严格保留`proxy_set_header X-Real-IP $remote_addr;`与`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`，`install/02_core.sh`与单元测试均对此做了强断言。
 
-## 4. GitHub Raw CDN 5 分钟缓存
-- **现象**：刚 `git push` 到 `main`，立刻在 VPS 上 `wget .../main/sb-user.py` 下载到的仍是 5 分钟前的旧文件。
-- **规避**：热更新命令一律使用精确的短 commit SHA URL（`https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/<SHA>/sb-user.py`），下载后 `grep` 核对关键函数名。
+## 4. `SB_USER_ALLOW`与`SBU_IN`的`INPUT`链顺序
+- **现象**：如果`SB_USER_ALLOW`（动作`ACCEPT`）排在`SBU_IN`（动作`RETURN`）之前，入站UDP包命中`ACCEPT`后直接结束`INPUT`链遍历，导致`SBU_IN`计数器永远为`0`。
+- **规避**：`ensure_firewall_allow_chain()`会优先检测`SBU_IN`是否存在并把`SB_USER_ALLOW`插到第2位；`sync_counter_rules()`通过`_ensure_counter_before_allow()`检查`INPUT`规则序，一旦发现`SB_USER_ALLOW`在`SBU_IN`之前就自动删掉重插`SBU_IN`到第1位。
 
-## 5. 更新 `sb-user.py` 后必须重启 `sb-user-web.service` 且禁止使用 `pkill -f`
-- **坑点 A**：只覆盖 `/etc/sing-box/sb-user.py` 并运行 `sb-user render` 而不重启 `sb-user-web.service`，内存里的旧进程会在客户端下次拉取订阅时触发 `collect_usage(render=True)`，把磁盘上新渲染的订阅文件又覆盖回旧版。
-- **坑点 B**：在 SSH 终端里绝对不要跑 `pkill -f "sb-user.*web"`，`-f` 会匹配包含该字符串的当前 SSH bash 命令行，直接把 SSH 会话杀掉导致掉线。
-- **正确做法**：直接用 `systemctl restart sb-user-web.service && /etc/sing-box/sb-user.py render`。
+## 5. `cmd_cleanup`卸载清理严禁触发策略或重启`sing-box`
+- **现象**：`install.sh --uninstall`会在停服后调用`/usr/bin/sb-user cleanup`保存最后一次流量并清理防火墙/`tc`规则。如果`cmd_cleanup`调用`collect_usage()`时未传`enforce_policy=False`，遇到到期或超额用户会尝试调用`apply_runtime()`重启刚被停掉的`sing-box`，导致卸载失败。
+- **规避**：`cmd_cleanup()`固定调用`rt.collect_usage(conn, render=False, enforce_policy=False)`，只记录剩余流量计数器增量而不执行任何策略停用或重载。
 
-## 6. Clash Verge Rev 客户端怪癖
-- **标题不自动刷新**：旧订阅卡片点“刷新”只会更新规则和分组，不会改卡片标题；需要删掉旧卡片重新导入才会读取新的 `Content-Disposition` 名称。
-- **不剥离扩展名**：Clash Verge Rev 会把 `filename*` 原样当标题显示，所以 `Content-Disposition` 不能带 `.yaml` 后缀。
-- **`url-test` 惰性测速**：不写 `lazy: false` 时，Mihomo 默认在有流量命中该组前不测速，界面长期显示 `COMPATIBLE`。
+## 6. 经由VPS自身代理访问`/admin`时的假性409 / 404
+- **根因**：如果写操作接口内同步执行`systemctl reload sing-box`，代理连接会在HTTP响应发完前被切断，浏览器/代理重放请求就会撞上已创建（409）或已删除（404）。
+- **规避**：所有写接口触发重载必须走`schedule_deferred_sing_box_reload()`（0.35s延迟），不要改回同步reload。
 
-## 7. 前端表单与请求细节
-- **Chrome `/v` 正则模式**：HTML `pattern` 属性在现代 Chrome 下按 Unicode v 模式解析，字符类里的 `-` 必须转义为 `\-`（如 `pattern="[A-Za-z0-9_\-]{1,32}"`），否则会报无效正则并阻止表单提交。
-- **HTTP 415 on `DELETE`**：前端所有非 `GET` 请求（即使 `body` 为空）都必须显式带 `Content-Type: application/json`，否则后端 JSON 校验会返回 `415`。
-- **原生 `<input type="date">` 6 位年份**：不要改回原生日期输入框，保持自定义 3 步 `2025`–`9999` 日历选择器。
+## 7. 热更新必须同步`panel/`与`web/`并重启`sb-user-web.service`，禁止`pkill -f`
+- **坑点A**：只覆盖`/etc/sing-box/sb-user.py`或`panel/*.py`而不重启`sb-user-web.service`，内存里的旧进程和`CollectorThread`会在下次刷新或定时落盘时继续用旧逻辑覆盖磁盘订阅文件；仅更新`web/`静态文件虽实时生效，但建议与后端更新一并校验。
+- **坑点B**：在SSH终端里绝对不要跑`pkill -f "sb-user.*web"`，`-f`会匹配包含该字符串的当前SSH bash命令行，直接把SSH会话杀掉导致掉线。
+- **正确做法**：用`systemctl restart sb-user-web.service && /etc/sing-box/sb-user.py collect`（不重启`sing-box`内核）。
 
-## 8. 升级前手动停服务导致备份后服务未恢复
-- **现象**：用户手动 `systemctl stop sb-user-web.service` 备份后若未跑完升级流程，控制台会一直无法访问。
-- **规避**：日常热更新无需手动停服务，直接用 `systemctl restart sb-user-web.service`；若无法访问先查 `systemctl is-active sing-box sb-user-web.service`。
+## 8. GitHub Raw / Archive CDN缓存与下载加速
+- **现象**：刚`git push`到`main`，立刻拉取`main`分支archive或raw链接可能碰到短暂缓存；国内服务器直连GitHub可能超时。
+- **规避**：热更新可用精确commit SHA压缩包；`install.sh`支持通过`GITHUB_PROXY=https://...`为`https://github.com/*`下载自动加加速前缀（脚本内部会规范化去掉末尾斜杠）。
 
-## 9. `sing-box.sh` Base64 强一致性
-- 每次修改 `sb-user.py` 或 `admin-page.html` 后，必须同步更新 `sing-box.sh` 中的 `SB_USER_MANAGER_B64` / `SB_USER_ADMIN_PAGE_B64`（LF 换行、76 列折行），并运行 `test_sb_user.py` 确认全部通过。
+## 9. Clash Verge Rev客户端怪癖
+- **标题不自动刷新**：旧订阅卡片点“刷新”只会更新规则和分组，不会改卡片标题；需要删掉旧卡片重新导入才会读取新的`Content-Disposition`名称。
+- **不剥离扩展名**：Clash Verge Rev会把`filename*`原样当标题显示，所以`Content-Disposition`不能带`.yaml`后缀。
+- **`url-test`惰性测速**：不写`lazy: false`时，Mihomo默认在有流量命中该组前不测速，界面长期显示`COMPATIBLE`。
 
-## 10. Linux `tc` 十六进制 `classid` 与重启恢复
-- **现象**：`tc class` / `tc filter` 中的 `classid` 与 `handle` 必须使用十六进制（`1:{0x10+idx:x}` 与 `0x...` fwmark）；若用十进制 `1:{10+uid}` 会在大 ID 时超出 16 位 hex 上限报错。
-- **规避**：`sync_tuic_tc_limits()` 使用顺序 0-based 十六进制 classid/fwmark，且在 `collect_usage()` 的防火墙重建分支自动重新下发，保证 VPS 重启后 TUIC 限速不丢失；若内核不支持 `sch_htb`，失败时自动清理残留 `mangle/SBU_TC`。
+## 10. 前端表单、CSP与滚动画布陷阱
+- **严格CSP禁止内联脚本**：`AdminWebHandler`已启用`script-src 'self'`，`web/index.html`严禁添加`<script>...</script>`内联块或`onclick=`等内联事件处理，全部通过`web/js/*.js`模块化绑定。
+- **Chrome `/v`正则模式**：HTML `pattern`属性在现代Chrome下按Unicode v模式解析，字符类里的`-`必须转义为`\-`（如`pattern="[A-Za-z0-9_\-]{1,32}"`）。
+- **HTTP 415 on `DELETE`**：前端所有非`GET`请求（即使`body`为空）都必须显式带`Content-Type: application/json`。
+- **768p小屏弹窗与日历**：保持自定义3步`2025`–`9999`日历选择器（勿改回原生`<input type="date">`）与可滚动容器对齐逻辑。
 
-## 11. 独立 Nginx 的 PID 隔离与全量测速超时
-- **现象**：若使用默认 `/var/run/nginx.pid`，会与宿主机系统 Nginx 互相覆盖；且 `POST /admin/api/direct-rules/check` 并发探测 84+ 域名时若用默认 `60s` 读取超时易报 `504`。
-- **规避**：`nginx.conf` 使用 `pid /etc/sing-box/nginx.pid;`、开启 `server_tokens off;`、兜底 `location / { return 404; }`，并在 `/admin` location 配置 `proxy_read_timeout 180s;`。
+## 11. Linux `tc`十六进制`classid`与重启恢复
+- **现象**：`tc class` / `tc filter`中的`classid`与`handle`必须使用十六进制（`1:{0x100+idx:x}`与`0x...` fwmark）；若用十进制会在大ID时超出16位hex上限报错。
+- **规避**：`sync_qos_and_tc_limits()`使用顺序0-based十六进制classid/fwmark，且在`collect_usage()`的防火墙重建分支自动重新下发；若内核不支持`sch_htb`，失败时自动清理残留`mangle/SBU_TC`。
 
-## 12. 前端抽屉/弹窗与滚动画布陷阱
-- **坑点 A**：抽屉 DOM 变量名为 `drawer`（不是 `drawerEl`），传错会引发 `ReferenceError` 导致保存资料失败。
-- **坑点 B**：768p 等小屏下 `dialog` 若未设 `max-height` 与 `.dialog-body { overflow-y: auto; }` 会截断底部提交按钮；可滚动容器内的 `.async-overlay` 必须对齐 `container.scrollTop`/`clientHeight`。
+## 12. 单元测试发现（`tests/__init__.py`）与Node版本要求
+- **坑点A**：Python `unittest discover -s . -p "test_*.py"`只会递归进入包含`__init__.py`的包目录。如果删除或缺少`tests/__init__.py`，`tests/test_batch*.py`将完全不被发现（仅跑32项而不报异常）。
+- **坑点B**：`web/js/*.js`使用原生ES Modules（`import`/`export`），旧版Node执行`node --check`会因默认按CommonJS解析而报`SyntaxError: Cannot use import statement outside a module`。校验与CI必须使用**Node 22+**（已内置ESM语法自动检测）。
 
 ## 13. 开着Clash TUN代理连SSH时运行`sb-user render`会掐断SSH会话
 - **根因**：客户端开启TUN模式并用VPS的IPv4地址连SSH时，SSH流量本身走了VPS上的`sing-box`代理；而`sb-user render`内部调用`apply_runtime()`重启`sing-box`，瞬间切断SSH连接。
 - **规避**：
-  1. 未改动`sing-box`入站配置（仅改Web后台或Clash订阅模板）的热更新，一律用`/etc/sing-box/sb-user.py collect`替代`sb-user render`——它会刷新全部用户订阅文件但**不重启`sing-box`**，SSH全程不断线。
-  2. 若必须重载`sing-box`入站配置，用`systemd-run --on-active=1s /etc/sing-box/sb-user.py render`交给systemd脱离当前SSH终端执行，或者在SSH工具里改填VPS的**IPv6地址**（并在直连规则加该IPv6直连），即可走校园网原生免费IPv6直连SSH，就算停掉`sing-box`也不会掉线。
+  1. 未改动`sing-box`入站配置的热更新一律用`/etc/sing-box/sb-user.py collect`替代`render`。
+  2. 必须重载`sing-box`时用`systemd-run --on-active=1s /etc/sing-box/sb-user.py render`脱离当前终端，或把SSH工具主机改为VPS的**纯IPv6地址**并放行直连。

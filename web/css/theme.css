@@ -1,0 +1,88 @@
+:root {
+  --bg: #f6f6f3;
+  --surface: #ffffff;
+  --surface-2: #f0f0ec;
+  --text: #18181b;
+  --muted: #71717a;
+  --line: #e4e4e0;
+  --ink: #18181b;
+  --ink-fg: #ffffff;
+  --good: #059669;
+  --good-soft: #e8f8f1;
+  --warn: #c26d06;
+  --warn-soft: #fef4e6;
+  --danger: #dc2626;
+  --danger-soft: #feecec;
+  --accent: #0f766e;
+  --accent-soft: #e6f4f1;
+  --shadow-sm: 0 2px 10px rgba(0,0,0,.04);
+  --shadow-md: 0 8px 24px rgba(0,0,0,.06);
+  --shadow-lg: 0 24px 64px rgba(0,0,0,.18);
+}
+
+[data-theme="dark"] {
+  --bg: #111113;
+  --surface: #18181b;
+  --surface-2: #222226;
+  --text: #f4f4f5;
+  --muted: #a1a1aa;
+  --line: #2c2c31;
+  --ink: #f4f4f5;
+  --ink-fg: #111113;
+  --good: #34d399;
+  --good-soft: #102a21;
+  --warn: #fbbf24;
+  --warn-soft: #2e220e;
+  --danger: #f87171;
+  --danger-soft: #311618;
+  --accent: #2dd4bf;
+  --accent-soft: #122d2a;
+  --shadow-sm: 0 2px 10px rgba(0,0,0,.22);
+  --shadow-md: 0 10px 28px rgba(0,0,0,.32);
+  --shadow-lg: 0 24px 64px rgba(0,0,0,.55);
+}
+
+* { box-sizing: border-box; }
+::selection { background: var(--accent-soft); color: var(--accent); }
+
+body {
+  margin: 0;
+  min-width: 320px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+button, input, select { font: inherit; }
+button { cursor: pointer; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Mode, Priority & Network Stack Badge Theme Colors */
+.badge.mode-campus { background: rgba(15, 118, 110, 0.14); color: #0f766e; }
+.badge.mode-normal { background: rgba(37, 99, 235, 0.14); color: #2563eb; }
+[data-theme="dark"] .badge.mode-campus { background: rgba(45, 212, 191, 0.16); color: #2dd4bf; }
+[data-theme="dark"] .badge.mode-normal { background: rgba(96, 165, 250, 0.16); color: #60a5fa; }
+
+.badge.prio-admin { background: #111827; color: #f8fafc; border: 1px solid rgba(255,255,255,.16); padding: 3px 8px; }
+.badge.prio-vip { background: #ede9fe; color: #6d28d9; padding: 3px 8px; }
+[data-theme="dark"] .badge.prio-vip { background: #2e1b52; color: #c4b5fd; }
+
+.net-badge {
+  display: inline-flex; align-items: center;
+  padding: 3px 9px; border-radius: 99px; font-size: 11px; font-weight: 650;
+  letter-spacing: 0.01em; white-space: nowrap;
+}
+.net-v6 { background: #dcfce7; color: #047857; }
+.net-v4 { background: #fef3c7; color: #b45309; }
+.net-dual { background: #dbeafe; color: #1d4ed8; }
+.net-idle { background: var(--surface-2); color: var(--muted); font-weight: 500; }
+[data-theme="dark"] .net-v6 { background: #0f2f22; color: #34d399; }
+[data-theme="dark"] .net-v4 { background: #36250b; color: #fbbf24; }
+[data-theme="dark"] .net-dual { background: #17284a; color: #60a5fa; }
+
+[data-theme="dark"] .qos-seg.vip { background: #a78bfa; }
+[data-theme="dark"] .qos-dot.vip { background: #a78bfa; }
+[data-theme="dark"] .async-overlay { background: rgba(24, 24, 27, .86); }

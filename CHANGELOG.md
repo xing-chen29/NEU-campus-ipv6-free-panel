@@ -2,6 +2,29 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [Unreleased] — Phase 1 Modular Architecture Refactoring
+
+### Batch 1 — Modular `panel/` Backend, `CollectorThread`, Firewall Isolation & Personal Status
+- **Modular `panel/` Package (`sb-user.py` Compatibility Shell)**: Decomposed the monolithic `sb-user.py` into 12 Python 3.8-compatible standard-library modules under `panel/` (`__init__.py`, `_runtime.py`, `db.py`, `policy.py`, `rules.py`, `clash.py`, `netops.py`, `monitor.py`, `sysops.py`, `auth.py`, `web.py`, `cli.py`). `sb-user.py` acts as a thin compatibility shell (`bind_compat_globals`) so existing CLI/test callers continue to work seamlessly.
+- **Built-in `CollectorThread` (Replacing `sb-user-collect.timer`)**: Added a resident daemon thread inside `sb-user.py web` that samples dual-stack firewall counters into memory every `30s` (keeping the 60s access-stack window live without SQLite churn) and flushes deltas + policy enforcement to SQLite every `180s` and on graceful `SIGTERM`/shutdown, exposing health metrics via `GET /admin/api/system` (`data.collector`).
+- **BitTorrent Reject Route**: `render_inbounds()` writes `05_sbuser_bt_block_route.json` (`{"protocol": "bittorrent", "action": "reject"}`) alongside base `02_route.json` to block BitTorrent abuse at the `sing-box` router layer.
+- **Non-Destructive Dual-Stack `SB_USER_ALLOW` Chain**: Replaced legacy firewall wrappers with a dedicated `SB_USER_ALLOW` chain in both `iptables` and `ip6tables` (supporting UDP user ports and optional TCP ports), strictly enforcing `SBU_IN` before `SB_USER_ALLOW` in `INPUT` (`_ensure_counter_before_allow`) so `ACCEPT` rules never short-circuit traffic accounting; `cmd_cleanup` invokes `collect_usage(..., enforce_policy=False)` to avoid policy/sing-box restarts during teardown.
+- **Built-in `📊 本人状态` Subscription Group**: Added ETag/304-friendly (`0.1 GB`-rounded, timestamp-free) per-user status items in Clash subscriptions showing campus IPv4 leak warnings vs pure IPv6 safety, night-free status, monthly usage, and expiry. Added Phase 2 extension hooks (`EXTRA_INBOUND_BUILDERS`, `EXTERNAL_NODE_HOOKS`, `EXTRA_PROXY_GROUP_HOOKS`, `TCP_REALITY_PORT_MIN`/`MAX`).
+
+### Batch 2 — Pure Fresh-VPS Installer (`install.sh` + `install/`), Sysctl Tuning & CI/Release Pipeline
+- **Modular Fresh-VPS Installer**: Replaced legacy `sing-box.sh` (and `--UPGRADE` / Base64 self-extraction) with `install.sh` + `install/{01_env,02_core,03_panel}.sh` targeting Ubuntu 20.04+ / Debian 11+ (amd64/arm64), supporting `--version`, `--http-port`, `--hy2-port`, `--tuic-port`, `--admin-user`, `--sing-box-version`, `--yes`, `--uninstall`, `GITHUB_PROXY`, and automatic `EXIT` rollback on failure.
+- **Kernel & Service Hardening**: Configures `/etc/sysctl.d/99-neu-bbr.conf` (`fq` + `bbr`, `nf_conntrack_max=262144`, `16 MB` UDP buffers); deploys isolated `sb-user-nginx.service` (`Type=forking`, `PIDFile=/etc/sing-box/nginx.pid`, disables system `nginx.service`, enforces auth-boundary proxy headers `X-Real-IP`/`X-Forwarded-For`, `/admin/static/` routing, and `180s` timeouts), `sing-box.service`, `sb-user-web.service` (cleaning up legacy `sb-user-collect.timer`), and `/usr/local/bin/sb` shortcut; initializes `admin` and verifies `127.0.0.1:${WEB_PORT}/admin` health.
+- **GitHub Actions CI & Release Workflow (`.github/workflows/release.yml`)**: Runs Python 3.8 AST check, `unittest`, `bash -n` + `shellcheck -x`, Node 22 `node --check` on ES Modules, live `sing-box check` validation on base configs, and builds flat `neu-panel-<tag>.tar.gz` + `SHA256SUMS` releases on `v*` tags.
+
+### Batch 3 & 4 — Modular `web/` ES Modules, Strict CSP & Documentation/Test Cleanup
+- **Modular Frontend (`web/`) & Removal of `admin-page.html`**: Split `admin-page.html` into `web/index.html`, `web/css/{theme,layout,components}.css`, and 7 native ES Modules (`web/js/{api,charts,datepicker,main,rules,settings,users}.js`) served via `/admin/static/*` with traversal guards and strict CSP (`script-src 'self'`, zero `'unsafe-inline'` scripts). Added collector health badge and dual-mode user/access-stack summary chips.
+- **Legacy Artifact Removal & Test Suite Expansion**: Removed monolithic `sing-box.sh` and `admin-page.html`, added `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web}.py`, and synchronized `README.md`, `AGENTS.md`, `CHANGELOG.md`, and `project_memory/`.
+
+### Admin Terminal Menu, Ops Extensions & Clash Status Card Polish
+- **Zero-Dependency Admin TUI (`panel/tui.py`, `panel/menu.py`)**: Implemented `sb-user menu` interactive console with instant dashboard header and 7 management menus (users/quotas, login URL, service control, logs & health diagnostics, 6-group direct rules overview, policy overview, backup & sing-box rollback). Updated `/usr/local/bin/sb` with no arguments to launch `sb-user menu`.
+- **Admin Ops (`panel/sysops.py`) & CLI `--json` (`panel/cli.py`)**: Added managed service status/actions (`sing-box`/`sb-user-nginx`/`sb-user-web`), `journalctl` log reader, `systemd-run --on-active=1s` safe reload, comprehensive `run_health_check()`, consistent SQLite backup archive export (`export_backup_archive()`), and `sing-box.bak` backup/rollback. Added `menu`, `health`, `backup` subcommands and `--json` output on `list`/`show`/`health`/`backup`.
+- **Clash `📊 本人状态` Card Polish (`panel/clash.py`)**: Displays effective buffered night-free window (`00:01-04:57`) in `campus` mode, cleaner idle stack text (`待连接 (双栈就绪)`) in `normal` mode, and an admin-only `🖥️ 全服月池` summary line (0.1 GB rounded, never leaked to ordinary users). Added `tests/test_phase1_admin_ops.py` (**62/62** total tests passing).
+
 ## [v1.1.0] — 2026-12-15
 
 ### Direct Rules — IP / CIDR Direct Group (`direct_ips`)

@@ -59,9 +59,19 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     admin_login_re = re.compile(
         r"^/admin/login/([a-f0-9]{64})/?$"
     )
+    admin_static_re = re.compile(
+        r"^/admin/static/([A-Za-z0-9_./-]+)$"
+    )
     admin_route_re = re.compile(
         r"^/admin(?:/(api(?:/.*)?))?/?$"
     )
+    static_mime_types = {
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".png": "image/png",
+        ".json": "application/json; charset=utf-8",
+    }
     proxy_headers = ("X-Forwarded-For", "X-Real-IP", "Forwarded")
 
     def log_message(self, _format: str, *_args: object) -> None:
@@ -76,7 +86,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; "
             "frame-ancestors 'none'",
         )
@@ -114,6 +124,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             return login_match.group(1), "admin_login"
         if path == "/":
             return None, "redirect_admin"
+        static_match = self.admin_static_re.fullmatch(path)
+        if static_match is not None:
+            return static_match.group(1), "admin_static"
         admin_match = self.admin_route_re.fullmatch(path)
         if admin_match is not None:
             return None, admin_match.group(1) or "page"
@@ -309,13 +322,40 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._send_bytes(302, b"", "text/plain; charset=utf-8", {"Location": "/admin"})
             return
 
+        if self.command == "GET" and resource == "admin_static":
+            assert token is not None
+            if (
+                not token
+                or token.startswith("/")
+                or token.endswith("/")
+                or "\\" in token
+                or ".." in token
+                or any(not seg or seg.startswith(".") or seg == ".." for seg in token.split("/"))
+            ):
+                raise WebRequestError(404, "静态资源不存在。")
+            web_root = rt.WEB_DIR.resolve()
+            asset_path = (web_root / token).resolve()
+            try:
+                asset_path.relative_to(web_root)
+            except ValueError as exc:
+                raise WebRequestError(404, "静态资源不存在。") from exc
+            if asset_path == web_root or not asset_path.is_file():
+                raise WebRequestError(404, "静态资源不存在。")
+            mime = self.static_mime_types.get(asset_path.suffix.lower())
+            if not mime:
+                raise WebRequestError(404, "不支持的资源类型。")
+            self._send_bytes(200, asset_path.read_bytes(), mime)
+            return
+
         if self.command == "GET" and resource == "page":
             try:
                 with self._admin_readonly_connection():
                     pass
-                if not rt.ADMIN_PAGE_PATH.is_file():
+                index_path = rt.WEB_DIR / "index.html"
+                page_path = index_path if index_path.is_file() else rt.ADMIN_PAGE_PATH
+                if not page_path.is_file():
                     raise WebRequestError(503, "管理员页面尚未安装。")
-                self._send_bytes(200, rt.ADMIN_PAGE_PATH.read_bytes(), "text/html; charset=utf-8")
+                self._send_bytes(200, page_path.read_bytes(), "text/html; charset=utf-8")
             except WebRequestError as exc:
                 if exc.status == 403:
                     self._send_login_required_page(str(exc))
@@ -703,6 +743,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
 
 COLLECTOR_SAMPLE_INTERVAL_SECONDS = 30.0
 COLLECTOR_FLUSH_INTERVAL_SECONDS = 180.0
+_active_collector: "CollectorThread | None" = None
 
 
 class CollectorThread(threading.Thread):
@@ -728,7 +769,21 @@ class CollectorThread(threading.Thread):
         self._last_flush_mono = time.monotonic()
         self._sample_count = 0
         self._flush_count = 0
+        self._last_error = ""
         self._pending_counters: dict[int, dict[str, int]] = {}
+
+    def health_snapshot(self) -> dict[str, object]:
+        with self._lock:
+            alive = self.is_alive()
+            ago = round(max(0.0, time.monotonic() - self._last_flush_mono), 1)
+            return {
+                "state": "running" if alive else ("error" if self._last_error else "stopped"),
+                "alive": alive,
+                "sample_count": self._sample_count,
+                "flush_count": self._flush_count,
+                "last_flush_ago_seconds": ago,
+                "last_error": self._last_error,
+            }
 
     @property
     def sample_count(self) -> int:
@@ -774,13 +829,17 @@ class CollectorThread(threading.Thread):
         while not self._stop_event.wait(self.sample_interval):
             try:
                 self.sample_once()
-            except Exception:
-                pass
+            except Exception as exc:
+                with self._lock:
+                    self._last_error = f"{type(exc).__name__}: {exc}"[:160]
             if time.monotonic() - self._last_flush_mono >= self.flush_interval:
                 try:
                     self.flush_now()
-                except Exception:
-                    pass
+                    with self._lock:
+                        self._last_error = ""
+                except Exception as exc:
+                    with self._lock:
+                        self._last_error = f"{type(exc).__name__}: {exc}"[:160]
 
     def stop(self, *, flush: bool = True, timeout: float = 5.0) -> None:
         self._stop_event.set()
@@ -798,16 +857,19 @@ def create_web_server(port: int = WEB_PORT, host: str = WEB_HOST) -> SbUserWebSe
 
 
 def cmd_web(args: argparse.Namespace) -> None:
+    global _active_collector
     if not 1 <= args.port <= 65535:
         raise ManagerError("网页服务端口必须在 1-65535 之间。")
-    if not rt.ADMIN_PAGE_PATH.is_file():
-        raise ManagerError(f"管理员页面文件不存在：{rt.ADMIN_PAGE_PATH}")
+    index_path = rt.WEB_DIR / "index.html"
+    if not index_path.is_file() and not rt.ADMIN_PAGE_PATH.is_file():
+        raise ManagerError(f"管理员页面文件不存在：{index_path}")
     with contextlib.closing(rt.connect()):
         pass
     server = rt.create_web_server(args.port)
     collector: CollectorThread | None = None
     if not rt.DRY_RUN and getattr(args, "collector", True):
         collector = CollectorThread()
+        _active_collector = collector
         collector.start()
 
     prev_sigterm = None
@@ -830,6 +892,8 @@ def cmd_web(args: argparse.Namespace) -> None:
                 pass
         if collector is not None:
             collector.stop(flush=True)
+            if _active_collector is collector:
+                _active_collector = None
         server.server_close()
         pending_timer: threading.Timer | None = None
         with rt._reload_timer_lock:
@@ -847,6 +911,7 @@ def cmd_web(args: argparse.Namespace) -> None:
 __all__ = [
     'COLLECTOR_SAMPLE_INTERVAL_SECONDS',
     'COLLECTOR_FLUSH_INTERVAL_SECONDS',
+    '_active_collector',
     'CollectorThread',
     'SbUserWebServer',
     'AdminWebHandler',

@@ -1,21 +1,35 @@
 # NEU-campus-ipv6-free-panel — 局部记忆索引
 
-- **项目目标**：基于 `SkYFly2233/NEU-campus-free`（GNU GPL v3.0）演进的 sing-box（Hysteria2 + TUIC）多用户管理与可视化控制台，支持校园免流与常规非免流双模式订阅、UTC+8 账单周期与额度/到期策略、实时主机健康与访问栈监控、自托管内联直连规则与连通性检测、30 天流量趋势统计。
-- **GitHub 仓库**：`https://github.com/xing-chen29/NEU-campus-ipv6-free-panel`（分支 `main`）
+- **项目目标**：基于`SkYFly2233/NEU-campus-free`（GNU GPL v3.0）演进的sing-box（Hysteria2+TUIC）多用户管理与可视化控制台，支持校园免流与科学上网双模式订阅、UTC+8账单周期与额度/到期策略、实时主机健康与访问栈监控、自托管内联直连规则与连通性检测、30天流量趋势统计。
+- **GitHub仓库**：`https://github.com/xing-chen29/NEU-campus-ipv6-free-panel`（分支`main`）
 - **运行环境硬约束**：
-  - VPS 端：Ubuntu 20.04+，**Python 3.8.2**（`sb-user.py` 仅使用标准库，严禁使用 Python 3.9+/3.10+ 运行时语法或 API）。
-  - 前端：`admin-page.html` 单文件零外部依赖（无 CDN、无构建工具、原生 HTML/CSS/JS + SVG）。
-  - 单脚本分发：`sb-user.py` 与 `admin-page.html` 均以 76 列 LF Base64 嵌入 `sing-box.sh`（`SB_USER_MANAGER_B64` / `SB_USER_ADMIN_PAGE_B64`），每次修改必须同步并由单元测试校验字节级一致。
+  - VPS端：全新**Ubuntu 20.04+ / Debian 11+**双栈VPS（推荐Ubuntu 24.04 / Debian 12），**Python 3.8.2+**（`sb-user.py`与`panel/`仅使用Python 3.8标准库，严禁Python 3.9+/3.10+运行时语法或API）。
+  - 前端：`web/`模块化原生HTML/CSS/ES Modules（零外部CDN、零npm/构建工具，受严格CSP `script-src 'self'`约束）。
+  - 分发方式：已彻底移除旧版`sing-box.sh`（Base64嵌包）与`admin-page.html`单文件，改为`install.sh`+`install/`纯新装脚本与CI构建扁平Release压缩包`neu-panel-<tag>.tar.gz`。
+  - 本地语法检查：Node 22+用于执行`node --check web/js/*.js`（ES Modules校验）。
 
 ## 核心文件导航
-- `sb-user.py`：核心后端 CLI + HTTP 订阅/管理服务（默认监听 `127.0.0.1:18081`，SQLite WAL 存储于 `/etc/sing-box/users.db`）。
-- `admin-page.html`：单文件桌面管理控制台（亮/暗主题、总览与用户、直连规则、账单与设置）。
-- `sing-box.sh`：一键安装/升级脚本（含 Nginx 配置模板、`clash-campus-free` 订阅模板、Base64 内嵌载荷）。
-- `test_sb_user.py`：完整单元测试套件（24 项，含 CLI/Web API/订阅渲染/直连连通性/Base64 一致性）。
-- `neu-library-direct-rules.csv`：84 条东北大学图书馆公开学术数据库 eTLD+1 直连规则（UTF-8 BOM，可直接在控制台一键导入）。
-- `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`：部署教程、变更日志与 GPL-3.0 合规声明。
+- `sb-user.py`：兼容入口薄壳（导入`panel.*`并通过`panel._runtime.bind_compat_globals`保持全局兼容）。
+- `panel/`：核心后端包（12个Python 3.8模块）：
+  - `__init__.py`、`_runtime.py`（共享符号解析与运行时重绑定）
+  - `db.py`（SQLite WAL连接/自动迁移/进程锁/原子写）
+  - `policy.py`（配额/UTC+8账单周期/到期/QoS/夜间免费时段策略）
+  - `rules.py`（6组自托管直连规则/`direct_ips`/`cn_ipv6`与SSRF安全探测）
+  - `clash.py`（双模式订阅渲染、`📊 本人状态`、`inline_direct_rules`、`inline_cn_ipv6_rules`与Phase 2扩展钩子）
+  - `netops.py`（Hy2/TUIC入站渲染、BT屏蔽路由`05_sbuser_bt_block_route.json`、`SB_USER_ALLOW`双栈防链顺序、计数器与3级QoS `tc`）
+  - `monitor.py`（`collect_usage`、实时网速、`sing-box`/CPU/内存/磁盘、`collector_health_payload`与30天历史）
+  - `sysops.py`（`systemctl reload/restart sing-box`与0.35s延迟异步重载）
+  - `auth.py`（5分钟一次性登录令牌与30天`HttpOnly`会话）
+  - `web.py`（`AdminWebHandler`、`/admin/static/*`静态资源与CSP、内置`CollectorThread`后台采样/落盘线程）
+  - `cli.py`（`sb-user` CLI子命令解析与调度）
+- `web/`：模块化管理控制台（`index.html`、`css/{theme,layout,components}.css`、`js/{api,charts,datepicker,main,rules,settings,users}.js`）。
+- `install.sh` + `install/{01_env,02_core,03_panel}.sh`：纯新装VPS一键安装与卸载脚本（含sysctl BBR/QUIC调优、独立`sb-user-nginx.service`、`sing-box.service`、`sb-user-web.service`与`/usr/local/bin/sb`）。
+- `.github/workflows/release.yml`：CI静态/单测/真机`sing-box check`流水线及`v*`标签Release自动打包发布。
+- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web}.py`：完整单元测试套件（共56项）。
+- `neu-library-direct-rules.csv`：84条东北大学图书馆公开学术数据库eTLD+1直连规则（UTF-8 BOM，可直接在控制台一键导入）。
+- `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`：部署教程、变更日志与GPL-3.0合规声明。
 
 ## 记忆文件导航（按需读取）
-- `project_memory/handoff_log.md`：当前完结状态、全功能验收清单、本地测试与 VPS 热更新速查命令（**新会话必读**）。
+- `project_memory/handoff_log.md`：当前完结状态、Batch 1–4验收清单、测试与延迟项、常用命令速查（**新会话必读**）。
 - `project_memory/decisions.md`：核心架构、安全与体验设计决策及否决方案（**改逻辑前先看**）。
 - `project_memory/pitfalls.md`：实机调试踩过的坑、根因与规避方法（**排错/发版前先看**）。

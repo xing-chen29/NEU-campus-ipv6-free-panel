@@ -66,6 +66,8 @@ SING_BOX = WORK_DIR / "sing-box"
 
 ADMIN_PAGE_PATH = WORK_DIR / "admin-page.html"
 
+WEB_DIR = WORK_DIR / "web"
+
 
 WEB_HOST = "127.0.0.1"
 
@@ -386,6 +388,6 @@ def get_user(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
         raise ManagerError(f"用户不存在：{username}")
     return row
 
-__all__ = ['WORK_DIR', 'CONF_DIR', 'SUBSCRIBE_DIR', 'USERS_DIR', 'DB_PATH', 'SING_BOX', 'ADMIN_PAGE_PATH', 'WEB_HOST', 'WEB_PORT', 'DRY_RUN', 'GIB', 'TIB', 'TZ_CN', 'DATE_RE', 'LEGACY_MONTH_RE', 'USERNAME_RE', 'TOKEN_RE', 'IFACE_RE', 'ANSI_RE', 'DAILY_USAGE_RETENTION_DAYS', 'ManagerError', 'WebRequestError', 'now_iso', 'run', 'command_exists', 'atomic_write', 'connect', 'connect_readonly', 'process_lock', 'active_users', 'all_users', 'get_user']
+__all__ = ['WORK_DIR', 'CONF_DIR', 'SUBSCRIBE_DIR', 'USERS_DIR', 'DB_PATH', 'SING_BOX', 'ADMIN_PAGE_PATH', 'WEB_DIR', 'WEB_HOST', 'WEB_PORT', 'DRY_RUN', 'GIB', 'TIB', 'TZ_CN', 'DATE_RE', 'LEGACY_MONTH_RE', 'USERNAME_RE', 'TOKEN_RE', 'IFACE_RE', 'ANSI_RE', 'DAILY_USAGE_RETENTION_DAYS', 'ManagerError', 'WebRequestError', 'now_iso', 'run', 'command_exists', 'atomic_write', 'connect', 'connect_readonly', 'process_lock', 'active_users', 'all_users', 'get_user']
 
 _runtime.register_module('db', sys.modules[__name__], __all__)

@@ -2,7 +2,7 @@
 
 > **开源归属与协议声明**：本项目基于[SkYFly2233/NEU-campus-free](https://github.com/SkYFly2233/NEU-campus-free)（`main`分支，GNU GPL v3.0）二次开发，底层多协议安装脚本致谢[fscarmen/sing-box](https://github.com/fscarmen/sing-box)。本项目继续以**GNU GPL v3.0**协议开源，完整归属与变更记录见[LICENSE](LICENSE)、[NOTICE](NOTICE)与[CHANGELOG.md](CHANGELOG.md)。
 
-一套面向双栈（IPv4+IPv6）VPS的**sing-box（Hysteria2+TUIC）多用户管理与可视化控制台**方案：支持**校园免流**与**科学上网**双模式，零第三方依赖（后端纯Python3标准库，前端单文件原生HTML/CSS/JS），1核1G内存服务器即可长期稳定运行。
+一套面向双栈（IPv4+IPv6）VPS的**sing-box（Hysteria2+TUIC）多用户管理与可视化控制台**方案：支持**校园免流**与**科学上网**双模式，零第三方依赖（后端模块化纯Python3标准库，前端模块化原生HTML/CSS/ES Modules），1核1G内存服务器即可长期稳定运行。
 
 > **快捷入口**：
 >
@@ -15,7 +15,7 @@
 
 - [一、选购服务器（VPS）与开启IPv6](#一选购服务器vps与开启ipv6)
 - [二、连接服务器（SSH）与检测IPv6连通性](#二连接服务器ssh与检测ipv6连通性)
-- [三、一键安装与创建管理员](#三一键安装与创建管理员)
+- [三、全新服务器一键安装与初始化](#三全新服务器一键安装与初始化)
 - [四、登录与使用管理控制台](#四登录与使用管理控制台)
   - [4.0 打开管理控制台（免密登录`/admin`）](#40-打开管理控制台免密登录admin)
   - [4.1 总览与用户（优先级、限速与专属IP分配）](#41-总览与用户优先级限速与专属ip分配)
@@ -28,7 +28,7 @@
   - [5.3 鸿蒙高版本（HarmonyOS 5.0 / NEXT及以上）](#53-鸿蒙高版本harmonyos-50--next及以上)
 - [六、进阶运维与命令行速查](#六进阶运维与命令行速查)
   - [6.1 校园网日常运维必做：SSH改走原生IPv6直连（防断连）](#61-校园网日常运维必做ssh改走原生ipv6直连防断连)
-  - [6.2 存量旧版服务器原地无痛升级（`--UPGRADE`）](#62-存量旧版服务器原地无痛升级--upgrade)
+  - [6.2 备份、卸载与迁移/重装说明](#62-备份卸载与迁移重装说明)
   - [6.3 仅更新控制台与管理器（5秒不断线热更新）](#63-仅更新控制台与管理器5秒不断线热更新)
   - [6.4 `sb-user`命令行速查表](#64-sb-user命令行速查表)
 - [七、常见问题排查（FAQ）](#七常见问题排查faq)
@@ -44,7 +44,7 @@
 ## 一、选购服务器（VPS）与开启IPv6
 
 1. **必须同时具备IPv4+IPv6双栈地址**：仅提供IPv4的服务器无法实现校园网IPv6免流，购买前请务必确认机房支持IPv6。
-2. **推荐配置**：`1 vCPU / 1 GB RAM`或`2 vCPU / 1 GB RAM`、月流量`2 TB ~ 4 TB`（宿舍/实验室多人合租成本很低）；系统推荐**Ubuntu 22.04 / 24.04**或**Debian 12**（同样兼容Ubuntu 20.04+）。
+2. **推荐配置**：`1 vCPU / 1 GB RAM`或`2 vCPU / 1 GB RAM`、月流量`2 TB ~ 4 TB`（宿舍/实验室多人合租成本很低）；系统推荐**Ubuntu 24.04**或**Debian 12**（兼容Ubuntu 20.04+ / Debian 11+）。
 3. **开启IPv6**：部分商家（如CloudCone、RackNerd）创建实例后默认未启用IPv6，需要在商家控制面板手动点击开启IPv6并重启服务器。
 
 以CloudCone为例：
@@ -102,39 +102,74 @@ ping -6 -n 20 <服务器IPv6地址>
 
 ---
 
-## 三、一键安装与创建管理员
+## 三、全新服务器一键安装与初始化
 
-### 3.1 全新服务器一键安装
+### 3.1 全新VPS一键安装（`install.sh`）
 
-在服务器SSH终端执行（单脚本已内置最新`sb-user.py`与`admin-page.html`）：
+新版采用模块化架构（`sb-user.py`+`panel/`+`web/`+`install/`），面向**全新Ubuntu 20.04+ / Debian 11+双栈VPS**（推荐**Ubuntu 24.04**或**Debian 12**）。在服务器SSH终端任选以下方式执行：
+
+**方式一：通过最新Release压缩包直接部署（推荐，无需git）**
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/sing-box.sh) -l
+tmp_dir="$(mktemp -d)" \
+  && curl -fsSL https://github.com/xing-chen29/NEU-campus-ipv6-free-panel/archive/refs/heads/main.tar.gz \
+  | tar -xz -C "${tmp_dir}" --strip-components=1 \
+  && bash "${tmp_dir}/install.sh" \
+  && rm -rf "${tmp_dir}"
 ```
 
-> **安装注意事项**：
+**方式二：克隆仓库后执行（适合二次开发或指定版本/端口）**
+
+```bash
+git clone --depth 1 https://github.com/xing-chen29/NEU-campus-ipv6-free-panel.git
+cd NEU-campus-ipv6-free-panel
+bash install.sh
+```
+
+> **国内/受限网络加速**：若服务器直连GitHub较慢，可在命令前加`GITHUB_PROXY`前缀（不要带末尾多余斜杠也可自动规范化），例如：
+> `GITHUB_PROXY=https://ghfast.top bash install.sh`
+
+**常用安装参数说明**：
+
+| 参数 / 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `--version vX.Y.Z` | 最新Release | 指定下载的面板Release版本（本地源码目录完整时直接使用本地文件） |
+| `--http-port PORT` | `8080` | 独立Nginx对外监听的订阅与`/admin`控制台端口 |
+| `--hy2-port PORT` | `44300` | Hysteria2基础入站端口（各用户额外分配`30000–39999`独立UDP端口） |
+| `--tuic-port PORT` | `44301` | TUIC基础入站端口（各用户额外分配`40000–49999`独立UDP端口） |
+| `--admin-user NAME` | `admin` | 安装时自动初始化的管理员用户名 |
+| `--sing-box-version VER` | 最新Release | 可选指定`sing-box`内核版本（如`1.11.0`） |
+| `--uninstall` | — | 卸载服务、防火墙规则、`/usr/local/bin/sb`与`/etc/sysctl.d/99-neu-bbr.conf`（加`--yes`跳过交互确认并删除`/etc/sing-box`） |
+| `GITHUB_PROXY` | 空 | GitHub下载加速代理前缀（用于拉取`sing-box`二进制与Release压缩包） |
+
+> **安装脚本自动完成的系统配置**：
 >
-> - `-l`参数代表**极速安装Hysteria2 + TUIC双协议 + 严格多用户管理**，会自动配置`sing-box`、独立Nginx（`/etc/sing-box/nginx.conf`）、`sb-user-web.service`与30秒流量采集定时器`sb-user-collect.timer`。
-> - 看到`Sing-box 开启成功`后**不要按`Ctrl+C`**，继续等待脚本输出「多用户管理器已就绪」并回到命令提示符。
+> - **内核网络调优**：自动写入`/etc/sysctl.d/99-neu-bbr.conf`（开启`BBR + fq`队列、`nf_conntrack_max=262144`及`16 MB`UDP读写缓冲区）并立即生效。
+> - **三服务分离架构**：自动配置并启动`sing-box.service`、独立`sb-user-nginx.service`（`/etc/sing-box/nginx.conf`，`Type=forking`并自动禁用系统默认`nginx.service`）与`sb-user-web.service`（内置`CollectorThread`后台采集线程：每30s采样防火墙计数器至内存保持60s访问栈窗口，每180s及优雅退出时落盘SQLite并执行超额/到期策略检查）。
+> - **自动初始化与快捷命令**：自动执行`sb-user init`、创建首个不限量管理员（默认`admin`）并生成`sb-user render`；同时安装`/usr/bin/sb-user`与`/usr/local/bin/sb`快捷命令（交互式`sb-user menu`终端菜单计划在后续版本补充，目前`sb`直接透传至`sb-user`CLI，无参运行`sb`显示帮助）。
 > - **请勿在同一台服务器混装其他sing-box / Hysteria2脚本**，否则会导致端口和服务冲突。
 
-### 3.2 创建第一个管理员账号
+### 3.2 查看管理员订阅与创建其他用户
 
-安装完成后，在服务器终端运行以下命令创建首个用户（数据库中创建的**第一个用户自动成为管理员**）：
+`install.sh`在安装收尾阶段已自动创建管理员账号（默认`admin`，额度`0`表示不限量，共享服务器月总流量）。安装完成后可执行以下命令获取管理员链接或继续添加室友账号：
 
 ```bash
-sb-user add admin 0
+# 获取5分钟有效的一次性管理员控制台登录链接
+sb-user login-url
+
+# 查看管理员的节点参数与订阅链接
+sb-user show admin
+
+# 按需新建普通用户（例：alice，月限额50GB；0表示不限量）
+sb-user add alice 50
 ```
 
-- `admin`：用户名（可自定义，支持字母、数字、下划线、连字符，`1–32`位）。
-- `0`：个人月流量限额，单位`GB`，`0`表示不限量（共享服务器月总流量）。
-
-创建成功后终端会输出：
+终端会输出：
 
 - 独立**Hysteria2端口**与**TUIC端口 / UUID / 密码**
-- **管理员订阅地址**：`http://<服务器IP>:<订阅端口>/user/<64位令牌>/clash-campus-free`
-- **管理员控制台固定地址（30天免密）**：`http://<服务器IP>:<订阅端口>/admin`
-- **首次一次性登录链接（5分钟有效、点一次即废）**：`http://<服务器IP>:<订阅端口>/admin/login/<64位一次性码>`
+- **订阅地址**：`http://<服务器IP>:<端口>/user/<64位令牌>/clash-campus-free`
+- **管理员控制台固定地址（30天免密）**：`http://<服务器IP>:<端口>/admin`
+- **首次一次性登录链接（5分钟有效、点一次即废）**：`http://<服务器IP>:<端口>/admin/login/<64位一次性码>`
 
 > **安全设计**：旧版`/user/<64位令牌>/page`已永久关闭，订阅链接不再拥有后台权限。浏览器点一次登录链接后会自动下发30天`HttpOnly`安全Cookie并跳转到干净的`/admin`——日常截图、录屏、收藏书签都不会暴露任何令牌，陌生人直接扫到`/admin`也会被拦截。
 
@@ -242,7 +277,7 @@ ssh -N -L 18081:127.0.0.1:18081 root@<服务器IP>
 
 - **服务器月流量上限（TB）**：所有不限额用户与管理员订阅共同展示的总流量上限（默认`4 TB`）。
 - **每月账单重置日（`1–31`，北京时间UTC+8）**：适配不同VPS商家账单日，修改账单日不会误清本月已用流量。
-- **超额自动停用开关**：关闭仅标红提示；开启后普通用户达限额由30秒定时器自动停用，次月重置或管理员调高额度后自动恢复。
+- **超额自动停用开关**：关闭仅标红提示；开启后普通用户达限额由内置后台采集线程（每30s采样、每180s落盘并检查策略）自动停用，次月重置或管理员调高额度后自动恢复。
 - **夜间校园网免费时段直连（默认关闭，支持自定义时间段）**：
   - 针对夜间校园网免费政策（默认`00:00–05:00`，支持跨午夜自定义），开启后对所有`校园免流`用户生效。
   - 生效时段内国内网站/App及PC端QQ/微信自动走本地`DIRECT`直连，外网自动放开IPv4+IPv6双栈测速择优。
@@ -417,87 +452,69 @@ ssh -N -L 18081:127.0.0.1:18081 root@<服务器IP>
    - **方式B（单台电脑本地前置规则）**：FinalShell底层为Java，实际发起连接常为`javaw.exe`（在Clash里只放行`finalshell.exe`容易漏匹配，放行`javaw.exe`又会导致其他Java软件偷跑IPv4）。可在Clash Verge Rev订阅卡片右键「编辑规则」→「前置规则」添加`IP-CIDR6,<你的服务器IPv6>/128,DIRECT,no-resolve`。
 3. **1秒验证是否已走校园网IPv6直连**：在SSH终端执行`echo $SSH_CONNECTION`，只要第一段是以**`2001:da8:`开头的教育网原生IPv6地址**，即代表当前SSH已100%走校园网免费IPv6纯直连。
 
-### 6.2 存量旧版服务器原地无痛升级（`--UPGRADE`）
+### 6.2 备份、卸载与迁移/重装说明
 
-如果你的服务器之前已部署过本仓库或上游`SkYFly2233/NEU-campus-free`旧版，**无需删库重装**，按下面步骤即可保留全部用户、已用流量、证书与原订阅链接完成升级：
+重构后的架构面向**纯新装VPS**，已移除旧版单脚本`sing-box.sh`与`--UPGRADE`原地迁移逻辑；旧版服务器如需切换至新版，建议先备份`/etc/sing-box`后在全新系统重新部署，或留存备份后卸载清理再安装：
 
-1. **手动留一份整目录备份（双保险）**：
+1. **备份全部配置、用户数据库与证书**：
 
    ```bash
    systemctl stop sb-user-web.service
    /usr/bin/sb-user collect || true
    tar -czf /root/sing-box-backup-$(date +%F-%H%M).tar.gz /etc/sing-box
+   systemctl start sb-user-web.service
    ```
 
-   > **注意**：第一条命令会先停掉`sb-user-web.service`以保证SQLite（WAL模式）备份完整。若执行后没有立刻跑第二步升级或中途退出，需手动执行`systemctl start sb-user-web.service`恢复后台。
-   >
-2. **拉取新版脚本并执行原地升级**：
+2. **彻底卸载当前面板（如重装或更换环境）**：
 
    ```bash
-   wget --no-check-certificate -O /root/sing-box.sh \
-     "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/sing-box.sh" \
-     && chmod +x /root/sing-box.sh \
-     && bash /root/sing-box.sh --UPGRADE -c
+   # 在仓库目录或解压后的install.sh目录执行（交互确认是否删除/etc/sing-box）
+   bash install.sh --uninstall
+
+   # 无交互全量卸载并清除/etc/sing-box（操作前务必先执行上面的tar备份）
+   bash install.sh --uninstall --yes
    ```
-3. **升级后验收**：
+
+   卸载流程会依次停用`sb-user-web.service`、`sing-box.service`、`sb-user-nginx.service`，执行`sb-user cleanup`清除`SB_USER_ALLOW`/`SBU_IN`/`SBU_OUT`/`SBU_TC`防火墙与`tc`规则，移除`/usr/bin/sb-user`、`/usr/local/bin/sb`、systemd unit及`/etc/sysctl.d/99-neu-bbr.conf`。
+
+3. **验证服务状态**：
 
    ```bash
-   systemctl status sing-box sb-user-web.service sb-user-collect.timer --no-pager
-   nginx -t -c /etc/sing-box/nginx.conf && pgrep -af "nginx.*sing-box"
+   systemctl status sing-box sb-user-web.service sb-user-nginx.service --no-pager
+   nginx -t -c /etc/sing-box/nginx.conf
    sb-user list
    ```
 
-   确认`sing-box`和`sb-user-web.service`均为`active (running)`（若`sb-user-web.service`仍未启动，执行`systemctl enable --now sb-user-web.service`）。
-
 ### 6.3 仅更新控制台与管理器（5秒不断线热更新）
 
-日常仅更新`sb-user.py`与`admin-page.html`（未改动`sing-box`底层端口结构）时，使用`sb-user.py collect`替代`render`：**仅重新生成订阅文件，不重启`sing-box`内核**，代理连接与SSH全程不断连。**严禁运行`pkill -f "sb-user"`**（会连带误杀当前SSH会话）。
+日常仅更新`sb-user.py`、`panel/`与`web/`（未改动`sing-box`底层端口结构）时，使用`sb-user.py collect`替代`render`：**仅重新生成订阅文件，不重启`sing-box`内核**，代理连接与SSH全程不断连。**严禁运行`pkill -f "sb-user"`**（会连带误杀当前SSH会话）。
 
 ```bash
-# 1. 下载到临时文件、校验语法并原子替换（刚推送5分钟内可把main换成精确commit号）
-wget --no-check-certificate -O /etc/sing-box/sb-user.py.new \
-  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/sb-user.py" \
-  && wget --no-check-certificate -O /etc/sing-box/admin-page.html.new \
-  "https://raw.githubusercontent.com/xing-chen29/NEU-campus-ipv6-free-panel/main/admin-page.html" \
-  && python3 -m py_compile /etc/sing-box/sb-user.py.new \
-  && chmod 700 /etc/sing-box/sb-user.py.new \
-  && chmod 600 /etc/sing-box/admin-page.html.new \
-  && mv -f /etc/sing-box/sb-user.py.new /etc/sing-box/sb-user.py \
-  && mv -f /etc/sing-box/admin-page.html.new /etc/sing-box/admin-page.html \
-  && ln -sf /etc/sing-box/sb-user.py /usr/bin/sb-user
+# 1. 下载最新代码包（可把main换成精确commit号或Release标签）并同步到/etc/sing-box
+tmp_dir="$(mktemp -d)" \
+  && curl -fsSL https://github.com/xing-chen29/NEU-campus-ipv6-free-panel/archive/refs/heads/main.tar.gz \
+  | tar -xz -C "${tmp_dir}" --strip-components=1 \
+  && python3 -m py_compile "${tmp_dir}/sb-user.py" "${tmp_dir}"/panel/*.py \
+  && cp -f "${tmp_dir}/sb-user.py" /etc/sing-box/sb-user.py \
+  && cp -f "${tmp_dir}/neu-library-direct-rules.csv" /etc/sing-box/neu-library-direct-rules.csv \
+  && rm -rf /etc/sing-box/panel /etc/sing-box/web \
+  && cp -r "${tmp_dir}/panel" /etc/sing-box/panel \
+  && cp -r "${tmp_dir}/web" /etc/sing-box/web \
+  && chmod 700 /etc/sing-box/sb-user.py \
+  && find /etc/sing-box/panel -type f -name '*.py' -exec chmod 644 {} + \
+  && find /etc/sing-box/web -type f -exec chmod 644 {} + \
+  && ln -sf /etc/sing-box/sb-user.py /usr/bin/sb-user \
+  && rm -rf "${tmp_dir}"
 
-# 2. （仅早期未放行/admin的旧版服务器需要）自动补齐独立Nginx的/admin路由
-grep -q '/admin' /etc/sing-box/nginx.conf || { python3 -c '
-p = "/etc/sing-box/nginx.conf"
-s = open(p, encoding="utf-8").read()
-block = """    location ~ "^/admin(?:/(?:login/[a-f0-9]{64}|api(?:/.*)?))?/?$" {
-      access_log off;
-      client_max_body_size 64k;
-      proxy_pass http://127.0.0.1:18081;
-      proxy_http_version 1.1;
-      proxy_connect_timeout 10s;
-      proxy_read_timeout 180s;
-      proxy_send_timeout 180s;
-      proxy_set_header Host $host;
-      proxy_set_header X-Real-IP $remote_addr;
-      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-      proxy_set_header X-Forwarded-Proto $scheme;
-      proxy_redirect off;
-    }
-"""
-idx = s.rfind("  }\n}")
-assert idx != -1, "nginx.conf format unexpected"
-open(p, "w", encoding="utf-8").write(s[:idx] + block + s[idx:])
-' && nginx -t -c /etc/sing-box/nginx.conf && nginx -s reload -c /etc/sing-box/nginx.conf; }
-
-# 3. 重启Web服务并在不重启sing-box的前提下刷新全部订阅文件
-systemctl enable --now sb-user-web.service
-systemctl restart sb-user-web.service \
+# 2. 校验独立Nginx配置，重启Web服务并在不重启sing-box的前提下刷新全部订阅文件
+nginx -t -c /etc/sing-box/nginx.conf \
+  && systemctl restart sb-user-web.service \
+  && systemctl reload-or-restart sb-user-nginx.service \
   && /etc/sing-box/sb-user.py collect \
-  && systemctl is-active sing-box sb-user-web.service
+  && systemctl is-active sing-box sb-user-web.service sb-user-nginx.service
 ```
 
-终端末尾输出两行`active`即代表更新完成。
+终端末尾输出三行`active`即代表更新完成。
 
 ### 6.4 `sb-user`命令行速查表
 
@@ -537,7 +554,7 @@ systemctl restart sb-user-web.service \
 
 - 订阅`403`常见原因：链接里的64位令牌拼写不全，或用户已因手动/超额/到期被停用。
 - 管理网页提示「管理控制台未登录」：当前浏览器尚未授权或30天会话已过期，在VPS终端执行`sb-user login-url`点一下新链接即可重新授权30天。
-- 浏览器连不上端口：在VPS检查`systemctl status sb-user-web.service`（若停掉了运行`systemctl start sb-user-web.service`）与`nginx -t -c /etc/sing-box/nginx.conf`。
+- 浏览器连不上端口：在VPS检查`systemctl status sb-user-web.service sb-user-nginx.service --no-pager`（若停掉了分别运行`systemctl start sb-user-web.service sb-user-nginx.service`）与`nginx -t -c /etc/sing-box/nginx.conf`。
 
 **Q4：修改了「直连规则」，客户端什么时候生效？**
 
@@ -549,12 +566,12 @@ systemctl restart sb-user-web.service \
 
 **Q6：出现`sb-user: command not found`？**
 
-- 说明安装脚本中途被中断，尚未完成多用户管理器释放。重新执行3.1的一键安装命令，等待输出「多用户管理器已就绪」后再运行`sb-user`。
+- 说明`install.sh`安装过程在中途被中断，尚未执行到`install_cli_commands`建立`/usr/bin/sb-user -> /etc/sing-box/sb-user.py`软链接。检查`/etc/sing-box/sb-user.py`是否存在，或按[3.1节](#31-全新vps一键安装installsh)重新执行`bash install.sh`直到输出安装成功提示。
 
 **Q7：为什么在SSH终端运行`sb-user render`或更新命令时，SSH连接会突然断开？**
 
 - **原因**：电脑开着Clash（尤其是TUN模式）且SSH软件填的是服务器**IPv4地址**，导致SSH连接本身走了这台服务器的`sing-box`代理；当`sb-user render`重载`sing-box`时就会顺带切断代理隧道里的SSH会话。
-- **解决办法**：按[6.1节](#61-校园网日常运维必做ssh改走原生ipv6直连防断连)把SSH主机改为**服务器纯IPv6地址**（不加`[]`）并放行`IP-CIDR6`直连；日常仅更新`sb-user.py`/`admin-page.html`时，按[6.3节](#63-仅更新控制台与管理器5秒不断线热更新)用`sb-user collect`代替`render`。
+- **解决办法**：按[6.1节](#61-校园网日常运维必做ssh改走原生ipv6直连防断连)把SSH主机改为**服务器纯IPv6地址**（不加`[]`）并放行`IP-CIDR6`直连；日常仅更新`sb-user.py`/`panel/`/`web/`时，按[6.3节](#63-仅更新控制台与管理器5秒不断线热更新)用`sb-user collect`代替`render`。
 
 **Q8：开启「夜间校园网免费时段直连」后需要每天手动刷新订阅吗？有哪些注意事项？**
 
