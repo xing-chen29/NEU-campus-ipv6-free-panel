@@ -45,9 +45,12 @@
   - `render_inbounds()`同步写入`05_sbuser_bt_block_route.json`（`{"protocol": "bittorrent", "action": "reject"}`），从`sing-box`路由层阻断BT流量。
 - **原因**：`SB_USER_ALLOW`规则动作是`ACCEPT`，若排在`SBU_IN`（动作`RETURN`）前面会导致入站包直接放行而绕过流量统计。
 
-## 11. 订阅内建`📊 本人状态`（0.1GB粒度防ETag抖动）
-- **采用方案**：`add_personal_status_group()`为每个用户注入未引用的只读展示组`📊 本人状态`（底层为`127.0.0.1:1`占位socks5节点），显示双模式状态、接入协议栈警告（`campus`模式下检测到`ipv4`/`dual`流量即输出`⚠️ 警告: 检测到IPv4流量!`）、夜间直连状态、精确到`0.1 GB`的本月已用与到期日。
-- **细节取舍**：故意不写入分钟级时间戳且用量取`0.1 GB`精度，保证Clash客户端拉取订阅时`ETag`/`304`或内容比对稳定，不会因微小字节波动频繁刷新缓存。
+## 11. Clash状态与流量分组按角色分工 + `type: direct`无Timeout占位
+- **采用方案**：
+  - 管理员订阅拆分为去重的两个分组：`🖥️ 管理状态`（接入栈`纯IPv6`/`IPv4`/`双栈`/`待连接`且绝不报IPv4警告、订阅模式、`campus`夜间直连窗口、月池重置倒计时）与`📈 流量统计`（紧凑短格式`🌐 全服: 226.7G / 4.00T (5.5%)`、`👑 admin: 170.8G`、`👤 user: 7.9G / 300G` / `(共享)` / `[停用]` / `[超额]`，避免Clash 3列卡片截断）。
+  - 普通用户保持`📊 本人状态`（保留`campus`模式下`⚠️ 警告: 检测到IPv4流量!`安全提示，精简用量与有效期文案）与`📊 整体流量检测`（严格隐私隔离，仅本人1张卡）。
+  - 全员状态分组占位节点统一从`socks5(127.0.0.1:1)`改为`type: direct`（`udp: true`），消除Clash Verge测速满屏红字`Timeout`。
+- **细节取舍**：数值采用`0.1G`/整数`G`/`0.01T`紧凑取整且不写分钟级时间戳，保证`ETag`/`304`稳定。
 
 ## 12. 前端`web/` ES Modules拆分与严格CSP
 - **采用方案**：将`admin-page.html`拆分为`web/index.html`、`web/css/{theme,layout,components}.css`与7个原生ES Modules（`web/js/*.js`），由`AdminWebHandler`的`/admin/static/*`路由（带路径穿越与后缀白名单校验）分发，响应头启用`script-src 'self'`（彻底移除`script-src 'unsafe-inline'`）。

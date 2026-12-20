@@ -10,22 +10,23 @@
 
 ## 核心文件导航
 - `sb-user.py`：兼容入口薄壳（导入`panel.*`并通过`panel._runtime.bind_compat_globals`保持全局兼容）。
-- `panel/`：核心后端包（12个Python 3.8模块）：
-  - `__init__.py`、`_runtime.py`（共享符号解析与运行时重绑定）
+- `panel/`：核心后端包（Python 3.8兼容）：
+  - `__init__.py`、`_runtime.py`（共享符号解析与运行时重绑定，跨模块`rt.*`调用须导出至归属模块`__all__`）
   - `db.py`（SQLite WAL连接/自动迁移/进程锁/原子写）
   - `policy.py`（配额/UTC+8账单周期/到期/QoS/夜间免费时段策略）
   - `rules.py`（6组自托管直连规则/`direct_ips`/`cn_ipv6`与SSRF安全探测）
-  - `clash.py`（双模式订阅渲染、`📊 本人状态`、`inline_direct_rules`、`inline_cn_ipv6_rules`与Phase 2扩展钩子）
+  - `clash.py`（双模式订阅渲染、管理员`🖥️ 管理状态`+`📈 流量统计`、普通用户`📊 本人状态`+`📊 整体流量检测`、`type: direct`无Timeout占位、Phase 2扩展钩子）
   - `netops.py`（Hy2/TUIC入站渲染、BT屏蔽路由`05_sbuser_bt_block_route.json`、`SB_USER_ALLOW`双栈防链顺序、计数器与3级QoS `tc`）
   - `monitor.py`（`collect_usage`、实时网速、`sing-box`/CPU/内存/磁盘、`collector_health_payload`与30天历史）
-  - `sysops.py`（`systemctl reload/restart sing-box`与0.35s延迟异步重载）
-  - `auth.py`（5分钟一次性登录令牌与30天`HttpOnly`会话）
+  - `sysops.py`（服务控制、`journalctl`日志、`systemd-run`防断SSH重载、一键体检、SQLite备份导出、`sing-box`内核备份回滚）
+  - `auth.py`（5分钟一次性登录令牌与30天`HttpOnly`会话、`/campus`/`/normal`/`/clash-campus-free`双模式链接）
   - `web.py`（`AdminWebHandler`、`/admin/static/*`静态资源与CSP、内置`CollectorThread`后台采样/落盘线程）
-  - `cli.py`（`sb-user` CLI子命令解析与调度）
+  - `cli.py`（`sb-user` CLI子命令解析、`menu`/`health`/`backup`与`--json`输出）
+  - `tui.py`、`menu.py`（零依赖终端ANSI表格与交互式管理员控制台`sb-user menu`）
 - `web/`：模块化管理控制台（`index.html`、`css/{theme,layout,components}.css`、`js/{api,charts,datepicker,main,rules,settings,users}.js`）。
 - `install.sh` + `install/{01_env,02_core,03_panel}.sh`：纯新装VPS一键安装与卸载脚本（含sysctl BBR/QUIC调优、独立`sb-user-nginx.service`、`sing-box.service`、`sb-user-web.service`与`/usr/local/bin/sb`）。
 - `.github/workflows/release.yml`：CI静态/单测/真机`sing-box check`流水线及`v*`标签Release自动打包发布。
-- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web}.py`：完整单元测试套件（共56项）。
+- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web,test_phase1_admin_ops,test_dual_sub_links}.py`：完整单元测试套件（共66项）。
 - `neu-library-direct-rules.csv`：84条东北大学图书馆公开学术数据库eTLD+1直连规则（UTF-8 BOM，可直接在控制台一键导入）。
 - `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`：部署教程、变更日志与GPL-3.0合规声明。
 

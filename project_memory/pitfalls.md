@@ -59,3 +59,14 @@
 - **规避**：
   1. 未改动`sing-box`入站配置的热更新一律用`/etc/sing-box/sb-user.py collect`替代`render`。
   2. 必须重载`sing-box`时用`systemd-run --on-active=1s /etc/sing-box/sb-user.py render`脱离当前终端，或把SSH工具主机改为VPS的**纯IPv6地址**并放行直连。
+
+## 14. `panel/*`跨模块`rt.*`调用必须导出至归属模块`__all__`
+- **现象**：`sb-user health`在沙盒测试（`DRY_RUN=True`）全部通过，但上VPS实机跑时直接抛出`AttributeError: _input_chain_targets`。
+- **根因**：`panel/sysops.py`通过`rt._input_chain_targets(tool)`调用`panel/netops.py`中的私有函数，而`_input_chain_targets`未写入`panel/netops.py`的`__all__`，`panel._runtime.resolve()`无法解析。
+- **规避**：已补导出并在`tests/test_phase1_admin_ops.py`中增加`test_all_runtime_rt_attrs_exported`全量AST扫描与非沙盒`_check_iptables_order`单测，后续新增任何`rt.*`调用都会被CI自动拦截。
+
+## 15. 区分`sb-user login-url`与`/user/<token>/...`，还原旧库后旧临时令牌必报403
+- **现象**：Clash Verge导入链接报`failed to fetch remote profile with status 403 Forbidden`。
+- **原因与规避**：
+  1. `sb-user login-url`生成的是浏览器一次性登录后台链接（`/admin/login/<hex>`），只能用浏览器打开一次，不能导进Clash；Clash订阅须用`sb-user show <username>`输出的`/user/<token>/campus`、`/normal`或`/clash-campus-free`。
+  2. 执行`install.sh`后再还原旧`users.db`会覆盖安装时临时生成的新库令牌，还原前记下的临时链接会因查无此令牌直接返回`403`。

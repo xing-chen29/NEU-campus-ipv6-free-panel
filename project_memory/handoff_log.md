@@ -7,14 +7,17 @@
   - Batch 3：将`admin-page.html`拆分为`web/index.html`+`web/css/*.css`+`web/js/*.js`（7个原生ES Modules），由`/admin/static/*`提供服务并启用严格CSP（`script-src 'self'`），删除`admin-page.html`与`web/assets/`，补充采集器健康状态与双模式/协议栈摘要。
   - Batch 4：完善`tests/`测试覆盖与静态/安装脚本修复（Batch 4a），并完成`README.md`、`AGENTS.md`、`CHANGELOG.md`与`project_memory/*.md`文档及工程记忆全量同步（Batch 4b）。
   - 一期后程（管理员终端菜单与运维扩展）：新增`panel/tui.py`与`panel/menu.py`（`sb-user menu`、`/usr/local/bin/sb`无参直入菜单），扩展`panel/sysops.py`（服务控制、`journalctl`日志、`systemd-run`防断SSH重载、一键体检、SQLite备份导出、`sing-box.bak`备份回滚），为`list`/`show`/`health`/`backup`补充`--json`输出，并优化Clash`📊 本人状态`卡片（有效缓冲时段、待连接文案、管理员专属`全服月池`）；同步修复`web/js/settings.js`空值判断与`install.sh`回滚守卫。
-- **验证基线（Windows本地已通过）**：
-  - `python -m unittest discover -s . -p "test_*.py" -v`：**62/62全部通过**（`test_sb_user.py` 32项 + `tests/test_batch1_panel.py` 12项 + `tests/test_batch2_deploy.py` 9项 + `tests/test_batch3_web.py` 3项 + `tests/test_phase1_admin_ops.py` 6项）。
-  - Python 3.8 AST兼容性校验（`feature_version=(3, 8)`）：全部21个`.py`文件通过；15个生产Python文件零第三方依赖校验通过。
-  - 前端ES Modules语法检查（`node --check web/js/*.js`，本地Node v24.19.0）：7个JS模块全部通过。
-  - Bash语法与CLI帮助检查（Git Bash `bash -n`与`bash install.sh --help`）：`install.sh`及`install/*.sh`全部通过。
-- **延迟至CI/Linux真机的验证项**：
-  - `shellcheck -x install.sh install/01_env.sh install/02_core.sh install/03_panel.sh`（Windows本地无`shellcheck`，交由GitHub Actions CI执行）。
-  - Ubuntu 20.04+/Debian 12全新VPS实机端到端安装验证（`install.sh`下载`sing-box`二进制、`verify_singbox_config`、`systemd`三服务启动、`sysctl`生效、真实`iptables/ip6tables`计数器与`--uninstall`清理）。
+  - **实机修复与Clash订阅卡片重构（`f546089`，CI Run `50624492075` 25s全绿）**：修复`sb-user health`实机报错（补导出`panel/netops.py`的`_input_chain_targets`并新增全量`rt.*`导出检查单测与非沙盒`_check_iptables_order`单测）；管理员订阅重构为`🖥️ 管理状态`（真实接入栈无IPv4警告/订阅模式/夜间直连/月池重置倒计时）与`📈 流量统计`（紧凑不截断`G`/`T`+百分比）；全员状态卡占位节点从`socks5(127.0.0.1:1)`改为`type: direct`消除红字`Timeout`；普通用户保留`campus`模式IPv4告警并精简流量文案。
+  - **CI维护**：`.github/workflows/release.yml`已升级`actions/checkout@v7`、`actions/setup-python@v7`、`actions/setup-node@v7`、`softprops/action-gh-release@v3`（待推送后在Actions核验）。
+- **验证基线（本地+CI+VPS实机）**：
+  - `python -m unittest discover -s . -p "test_*.py" -v`：**66/66全部通过**（`test_sb_user.py` 32项 + `tests/` 34项）。
+  - Python 3.8 AST兼容性校验（`feature_version=(3, 8)`）：全部`sb-user.py`及`panel/*.py`通过；零第三方依赖校验通过。
+  - 前端ES Modules语法检查（`node --check web/js/*.js`）：7个JS模块全部通过。
+  - Bash语法与`shellcheck -x`：GitHub Actions CI（Run `50624492075`）全部通过。
+  - **VPS实机验收（Ubuntu 20.04.6 LTS，保留旧`users.db` 6用户+`63888`端口+旧证书）**：`sing-box.service`、`sb-user-nginx.service`、`sb-user-web.service`三项均为`active`，`sb-user-collect.timer`已清理，`iptables`/`ip6tables`均为`SBU_IN`排在`SB_USER_ALLOW`之前，`sb-user login-url`与`/campus`订阅连接正常，用户已热更新`f546089`。
+- **延迟至下一阶段/新机验证项**：
+  - 全新空机（Ubuntu 24.04 / Debian 12）从零执行`install.sh`端到端验证及`--uninstall`清理（当前VPS为已过标准支持的Ubuntu 20.04.6 LTS，且为保留旧库升级场景）。
+  - 合并`refactor/phase1-modular-panel`→`main`并发布首个Release Tag（如`v2.0.0`，待用户确认）。
 - **后续规划 / 暂缓待办**：
   - **订阅链接按模式区分后缀（已完成共享额度池版）**：已落地`/user/<token>/campus`（固定校园免流规则）、`/user/<token>/normal`（固定科学上网规则）、`/user/<token>/clash-campus-free`（兼容旧客户端，按DB`sub_mode`返回）；后台`web_user_payload()`同步返回`subscription`/`subscription_campus`/`subscription_normal`，Nginx正则同步放行；**待后续阶段设计**：每用户为`campus`与`normal`各自独立分配Hy2/TUIC端口、独立计数器与独立额度池（真·一链接一额度池）。
   - **用户面板UI调整**：按用户要求延后至所有功能完成后统一处理。
