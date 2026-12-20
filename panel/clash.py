@@ -1,0 +1,896 @@
+#!/usr/bin/env python3
+"""panel.clash — modular component extracted from sb-user.py."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import calendar
+import concurrent.futures
+import contextlib
+import copy
+import datetime as dt
+import decimal
+import html
+import http.server
+import io
+import hmac
+import hashlib
+from http import cookies as http_cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import signal
+import socket
+import sqlite3
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+
+from . import _runtime
+from ._runtime import rt
+from .db import ManagerError, WebRequestError
+
+def subscription_usage(row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int) -> dict[str, object]:
+    is_admin = bool(row["is_admin"])
+    shared = is_admin or row["quota_bytes"] == 0
+    if is_admin:
+        upload = sum(item["upload_bytes"] for item in everyone)
+        download = sum(item["download_bytes"] for item in everyone)
+        total = server_quota
+    elif row["quota_bytes"] == 0:
+        upload = row["upload_bytes"]
+        download = row["download_bytes"]
+        total = server_quota
+    else:
+        upload = row["upload_bytes"]
+        download = row["download_bytes"]
+        total = row["quota_bytes"]
+    used = upload + download
+    return {
+        "upload_bytes": upload,
+        "download_bytes": download,
+        "used_bytes": used,
+        "total_bytes": total,
+        "remaining_bytes": max(total - used, 0),
+        "uses_server_quota": shared,
+    }
+
+
+def subscription_userinfo_header(row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int) -> str:
+    usage = rt.subscription_usage(row, everyone, server_quota)
+    header = (
+        f"upload={usage['upload_bytes']}; download={usage['download_bytes']}; "
+        f"total={usage['total_bytes']}"
+    )
+    expire_ts = rt.expires_at_unix_ts(row["expires_at"]) if not row["is_admin"] else None
+    if expire_ts is not None:
+        header += f"; expire={expire_ts}"
+    return header
+
+
+def subscription_content_disposition(row: sqlite3.Row) -> str:
+    """Return RFC 5987 Content-Disposition filename so Clash clients show clean mode-specific names."""
+    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
+    if sub_mode == "normal":
+        ascii_name = "normal-proxy"
+        utf8_name = "科学上网"
+    else:
+        ascii_name = "campus-free"
+        utf8_name = "校园免流"
+    encoded = urllib.parse.quote(utf8_name, safe="")
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{encoded}'
+
+
+def usage_status(row: sqlite3.Row, *, compact: bool = False) -> str:
+    used = row["upload_bytes"] + row["download_bytes"]
+    if not row["enabled"]:
+        return f"{row['username']} 已停用 已用{rt.fmt_gb(used)}"
+    quota = row["quota_bytes"]
+    if quota == 0:
+        return f"{row['username']} 已用{rt.fmt_gb(used)} 可用不限量"
+    remaining = max(quota - used, 0)
+    prefix = "⚠️超额 " if used >= quota else ""
+    if compact:
+        return f"{prefix}{row['username']} 已用{rt.fmt_gb(used)} 可用{rt.fmt_gb(remaining)} 限额{rt.fmt_gb(quota)}"
+    return f"{prefix}{row['username']} 已用{rt.fmt_gb(used)} 剩余{rt.fmt_gb(remaining)} 限额{rt.fmt_gb(quota)}"
+
+
+def base_proxy_lines() -> list[str]:
+    path = rt.SUBSCRIBE_DIR / "proxies"
+    if not path.exists():
+        raise ManagerError("未找到 subscribe/proxies，请先启用订阅并生成节点信息。")
+    result = [
+        line for line in path.read_text(encoding="utf-8").splitlines()
+        if ("type: hysteria2" in line or "type: tuic" in line)
+        and line.lstrip().startswith("-")
+    ]
+    if not any("type: hysteria2" in line for line in result):
+        raise ManagerError("基础订阅中没有 Hysteria2 节点。")
+    if rt.find_base_tuic_config() is not None and not any("type: tuic" in line for line in result):
+        raise ManagerError("已安装 TUIC，但基础订阅中没有 TUIC 节点。")
+
+    # Clash 会默认选中 select 组里的第一个节点。无论安装时网卡地址的
+    # 原始顺序如何，都把双协议的 IPv6 节点放在 IPv4 节点前面；同一
+    # 地址族内仍保持 Hysteria2/TUIC 和各地址原有的稳定顺序。
+    def is_ipv6_proxy(line: str) -> bool:
+        match = re.search(r"(?:^|,\s*)server:\s*(\"[^\"]*\"|'[^']*'|[^,}\s]+)", line)
+        if match is None:
+            return False
+        server = match.group(1).strip("\"'[]")
+        return ":" in server
+
+    return (
+        [line for line in result if is_ipv6_proxy(line)]
+        + [line for line in result if not is_ipv6_proxy(line)]
+    )
+
+
+def base_hy2_proxy_lines() -> list[str]:
+    return [line for line in rt.base_proxy_lines() if "type: hysteria2" in line]
+
+
+def subscription_base_url_state_path() -> Path:
+    """Return the root-only state file written by the installer.
+
+    Strict multi-user installations intentionally have no public subscription
+    URL, so the manager must not try to reconstruct its own address from an
+    externally reachable subscription path.
+    """
+    return rt.USERS_DIR / "subscription-base-url"
+
+
+def subscription_base_url() -> str:
+    state_path = rt.subscription_base_url_state_path()
+    if state_path.exists():
+        value = state_path.read_text(encoding="utf-8", errors="strict").strip().rstrip("/")
+        if re.fullmatch(r"https?://(?:\[[^]/\s]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?", value):
+            return value
+        raise ManagerError(f"订阅服务器地址状态文件无效：{state_path}")
+
+    # Compatibility with installations created before strict multi-user mode.
+    sources = [rt.WORK_DIR / "list", rt.SUBSCRIBE_DIR / "clash-campus-free", rt.SUBSCRIBE_DIR / "clash"]
+    patterns = [
+        re.compile(r"(https?://(?:\[[^]]+\]|[^/\s]+?)(?::\d+)?)/[^/\s]+/clash-campus-free"),
+        re.compile(r"url:\s*(https?://(?:\[[^]]+\]|[^/\s]+?)(?::\d+)?)/[^/\s]+/proxies"),
+    ]
+    for path in sources:
+        if not path.exists():
+            continue
+        text = rt.ANSI_RE.sub("", path.read_text(encoding="utf-8", errors="ignore"))
+        for pattern in patterns:
+            match = pattern.search(text)
+            if match:
+                return match.group(1).rstrip("/")
+    raise ManagerError("无法从现有订阅文件确定订阅服务器地址。请先运行主脚本查看节点信息。")
+
+
+def yaml_quote(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def tuic_uuid(row: sqlite3.Row) -> str:
+    """Derive a stable non-secret TUIC UUID from the rotatable user password."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"sb-user-tuic:{row['password']}"))
+
+
+def customize_proxy_line(line: str, row: sqlite3.Row, name: str) -> str:
+    updated = re.sub(r'name:\s*"[^"]*"', f"name: {rt.yaml_quote(name)}", line, count=1)
+    if "type: tuic" in line:
+        if not row["tuic_port"]:
+            raise ManagerError(f"用户 {row['username']} 尚未分配 TUIC 端口。")
+        updated = re.sub(r"port:\s*[0-9]+", f"port: {row['tuic_port']}", updated, count=1)
+        updated = re.sub(r"uuid:\s*[^,}]+", f"uuid: {rt.yaml_quote(rt.tuic_uuid(row))}", updated, count=1)
+    else:
+        updated = re.sub(r"port:\s*[0-9]+", f"port: {row['port']}", updated, count=1)
+        if not row["is_admin"]:
+            user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
+            user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+            if user_up > 0:
+                updated, up_n = re.subn(
+                    r'up:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                    f'up: "{user_up} Mbps"',
+                    updated,
+                    count=1,
+                )
+                if up_n == 0 and updated.rstrip().endswith("}"):
+                    updated = re.sub(r"\}\s*$", f', up: "{user_up} Mbps"}}', updated, count=1)
+            if user_down > 0:
+                updated, down_n = re.subn(
+                    r'down:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                    f'down: "{user_down} Mbps"',
+                    updated,
+                    count=1,
+                )
+                if down_n == 0 and updated.rstrip().endswith("}"):
+                    updated = re.sub(r"\}\s*$", f', down: "{user_down} Mbps"}}', updated, count=1)
+    updated = re.sub(r"password:\s*[^,}]+", f"password: {rt.yaml_quote(row['password'])}", updated, count=1)
+    updated = re.sub(r",?\s*ports:\s*[^,]+,\s*hop-interval:\s*[^,]+", "", updated, count=1)
+    updated = re.sub(r",\s*realm-opts:\s*\{.*\}(?=\})", "", updated, count=1)
+    return updated
+
+
+def _synthesize_proxy_line_for_ip(template_line: str, ip_str: str) -> str:
+    """Clone a base proxy line for an assigned NIC IP that isn't listed in subscribe/proxies."""
+    updated = re.sub(
+        r"(server:\s*)(?:\"[^\"]*\"|'[^']*'|[^,}\s]+)",
+        lambda m: f"{m.group(1)}{ip_str}",
+        template_line,
+        count=1,
+    )
+    name_match = re.search(r'name:\s*"([^"]*)"', updated)
+    if name_match:
+        old_name = name_match.group(1)
+        if re.search(r"\[[^\]]+\]", old_name):
+            new_name = re.sub(r"\[[^\]]+\]", f"[{ip_str}]", old_name, count=1)
+        else:
+            new_name = f"{old_name} [{ip_str}]"
+        updated = re.sub(r'name:\s*"[^"]*"', f"name: {rt.yaml_quote(new_name)}", updated, count=1)
+    return updated
+
+
+def user_proxy_lines(row: sqlite3.Row, everyone: list[sqlite3.Row]) -> list[str]:
+    base_lines = rt.base_proxy_lines()
+    assigned_raw = "[]" if row["is_admin"] else (row["assigned_ips"] if "assigned_ips" in row.keys() else "[]")
+    assigned_list = rt.parse_user_assigned_ips(assigned_raw)
+    if assigned_list:
+        assigned_set = set(assigned_list)
+        filtered = [line for line in base_lines if rt.extract_proxy_server_ip(line) in assigned_set]
+        covered_ips = {
+            ip for line in filtered for ip in (rt.extract_proxy_server_ip(line),) if ip is not None
+        }
+        missing_ips = [ip for ip in assigned_list if ip not in covered_ips]
+        if missing_ips:
+            hy2_tpl = next((line for line in base_lines if "type: hysteria2" in line), None)
+            tuic_tpl = next((line for line in base_lines if "type: tuic" in line), None)
+            for ip_str in missing_ips:
+                if hy2_tpl is not None:
+                    filtered.append(rt._synthesize_proxy_line_for_ip(hy2_tpl, ip_str))
+                if tuic_tpl is not None:
+                    filtered.append(rt._synthesize_proxy_line_for_ip(tuic_tpl, ip_str))
+        if filtered:
+            v6_lines = [
+                line for line in filtered
+                if (rt.extract_proxy_server_ip(line) or "").find(":") != -1
+            ]
+            v4_lines = [
+                line for line in filtered
+                if (rt.extract_proxy_server_ip(line) or "").find(":") == -1
+            ]
+            base_lines = v6_lines + v4_lines
+    result = []
+    for index, line in enumerate(base_lines, 1):
+        match = re.search(r'name:\s*"([^"]*)"', line)
+        protocol = "TUIC" if "type: tuic" in line else "Hysteria2"
+        original_name = match.group(1) if match else f"{protocol} #{index}"
+        # 真实节点只保留正常名称。流量信息单独放入一个不参与测速或分流的代理组。
+        result.append(rt.customize_proxy_line(line, row, original_name))
+    return result
+
+
+def usage_proxy_name(row: sqlite3.Row, server_quota: int, server_remaining: int) -> str:
+    """Return one display-only proxy name for one visible user's usage."""
+    role = "管理员" if row["is_admin"] else "用户"
+    if row["quota_bytes"] == 0:
+        used = row["upload_bytes"] + row["download_bytes"]
+        state = "已停用 " if not row["enabled"] else ""
+        return (
+            f"📊 {role} {row['username']} {state}已用{rt.fmt_traffic(used)} "
+            f"共享可用{rt.fmt_traffic(server_remaining)} 月上限{rt.fmt_traffic(server_quota)}"
+        )
+    return f"📊 {role} {rt.usage_status(row, compact=True)}"
+
+
+def subscription_summary_proxy_name(
+    row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int
+) -> str:
+    server_used = sum(item["upload_bytes"] + item["download_bytes"] for item in everyone)
+    server_remaining = max(server_quota - server_used, 0)
+    if row["is_admin"]:
+        return (
+            f"📊 月流量总计 已用{rt.fmt_traffic(server_used)} "
+            f"可用{rt.fmt_traffic(server_remaining)} 上限{rt.fmt_traffic(server_quota)}"
+        )
+    return rt.usage_proxy_name(row, server_quota, server_remaining)
+
+
+def add_usage_proxy_group(
+    config: str, row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int
+) -> str:
+    """Insert one fixed usage group backed only by local direct display items."""
+    server_used = sum(item["upload_bytes"] + item["download_bytes"] for item in everyone)
+    server_remaining = max(server_quota - server_used, 0)
+    if row["is_admin"]:
+        names = [rt.subscription_summary_proxy_name(row, everyone, server_quota)]
+        names.extend(
+            rt.usage_proxy_name(item, server_quota, server_remaining)
+            for item in everyone
+        )
+    else:
+        names = [rt.usage_proxy_name(row, server_quota, server_remaining)]
+    display_proxies = "".join(
+        f"  - name: {rt.yaml_quote(name)}\n"
+        "    type: direct\n"
+        "    udp: true\n"
+        for name in names
+    )
+    group = (
+        f"  - name: {rt.yaml_quote('📊 整体流量检测')}\n"
+        "    type: select\n"
+        "    proxies:\n"
+        + "".join(f"      - {rt.yaml_quote(name)}\n" for name in names)
+    )
+    updated, proxies_count = re.subn(
+        r"(?m)^proxies:[ \t]*$", f"proxies:\n{display_proxies}", config, count=1
+    )
+    if proxies_count != 1:
+        raise ManagerError("订阅模板缺少 proxies，无法加入流量信息展示项。")
+    updated, groups_count = re.subn(
+        r"(?m)^proxy-groups:[ \t]*$", f"proxy-groups:\n{group}", updated, count=1
+    )
+    if groups_count != 1:
+        raise ManagerError("订阅模板缺少 proxy-groups，无法加入流量信息代理组。")
+    return updated
+
+
+def apply_campus_mode(
+    config: str,
+    provider_url: str | None = None,
+    direct_rules_url: str | None = None,
+) -> str:
+    """Idempotently configure campus mode: QQ/WeChat split, dynamic auto-pool & night-free direct rules."""
+    if not provider_url:
+        url_match = re.search(r"(?m)^\s*url:\s*(\S+/user/[a-f0-9]{64}/proxies)(?:\?\S+)?\s*$", config)
+        if url_match:
+            provider_url = url_match.group(1)
+    if not direct_rules_url and provider_url and provider_url.endswith("/proxies"):
+        direct_rules_url = provider_url[:-len("/proxies")] + "/direct-rules"
+
+    if provider_url:
+        auto_pool_url = f"{provider_url}?pool=auto"
+
+        def _rewrite_v6_provider(match: re.Match) -> str:
+            header = match.group(1)
+            body = match.group(2)
+            body = re.sub(
+                r"(?m)^([ \t]{4}url:[ \t]*)\S+[ \t]*$",
+                lambda m: f"{m.group(1)}{auto_pool_url}",
+                body,
+            )
+            body = re.sub(r"(?m)^([ \t]{4}interval:)[ \t]*\d+[ \t]*$", r"\1 60", body)
+            body = re.sub(r"(?m)^[ \t]{4}#[^\n]*过滤发生在加后缀之前[^\n]*\n", "", body)
+            body = re.sub(r"(?m)^[ \t]{4}filter:[ \t]*[^\n]*\n", "", body)
+            body = re.sub(
+                r'(?m)^([ \t]{6}additional-suffix:[ \t]*)" \|v6"[ \t]*$',
+                r'\1" |auto"',
+                body,
+            )
+            return header + body
+
+        config = re.sub(
+            r"(?m)^([ \t]{2}仅IPv6节点:[ \t]*\n)((?:[ \t]{4,}[^\n]*\n)*)",
+            _rewrite_v6_provider,
+            config,
+            count=1,
+        )
+
+    config = re.sub(
+        r"(?m)^[ \t]{2}night-cn-direct:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    if direct_rules_url:
+        night_provider_block = (
+            "  night-cn-direct:\n"
+            "    type: http\n"
+            "    behavior: classical\n"
+            "    format: yaml\n"
+            f"    url: {rt.yaml_quote(direct_rules_url + '?mode=night-cn')}\n"
+            "    path: ./ruleset/night-cn-direct.yaml\n"
+            "    interval: 60\n"
+        )
+        if re.search(r"(?m)^rule-providers:[ \t]*$", config):
+            def _append_night_provider(match: re.Match) -> str:
+                section = match.group(1)
+                stripped = section.rstrip("\n")
+                trailing_newlines = section[len(stripped):] or "\n"
+                return f"{stripped}\n{night_provider_block.rstrip()}{trailing_newlines}"
+
+            config, count = re.subn(
+                r"(?ms)(^rule-providers:[ \t]*\n.*?)(?=^[A-Za-z0-9_-]+:[ \t]*(?:\n|$))",
+                _append_night_provider,
+                config,
+                count=1,
+            )
+            if count == 0:
+                config = config.rstrip("\n") + "\n" + night_provider_block
+        else:
+            config, _ = re.subn(
+                r"(?m)^proxies:[ \t]*$",
+                f"rule-providers:\n{night_provider_block}proxies:",
+                config,
+                count=1,
+            )
+
+    def _ensure_auto_select_eager(match: re.Match) -> str:
+        block = match.group(0)
+        if re.search(r"(?m)^[ \t]{4}lazy:[ \t]*", block):
+            return block
+        if re.search(r"(?m)^[ \t]{4}use:[ \t]*", block):
+            return re.sub(
+                r"(?m)^([ \t]{4}use:[ \t]*)",
+                r"    lazy: false\n\1",
+                block,
+                count=1,
+            )
+        return block
+
+    config = re.sub(
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?♻️ 自动选择['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        _ensure_auto_select_eager,
+        config,
+        count=1,
+    )
+
+    if not re.search(r"(?m)^\s*-\s*name:\s*['\"]?💬 QQ/微信分流['\"]?\s*$", config):
+        qq_group = (
+            "  - name: 💬 QQ/微信分流\n"
+            "    type: select\n"
+            "    proxies: ['🆓 免流节点', DIRECT]\n"
+        )
+        config, _ = re.subn(
+            r"(?m)^proxy-groups:[ \t]*$",
+            f"proxy-groups:\n{qq_group.rstrip()}",
+            config,
+            count=1,
+        )
+
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*RULE-SET,night-cn-direct,DIRECT[ \t]*\n?",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*PROCESS-NAME,QQ\.exe,💬 QQ/微信分流[ \t]*\n?",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*PROCESS-NAME,Weixin\.exe,💬 QQ/微信分流[ \t]*\n?",
+        "",
+        config,
+    )
+    missing_campus_rules = [
+        f"  - {rule}" for rule in rt.NEU_CAMPUS_BUILTIN_RULES if rule not in config
+    ]
+    if missing_campus_rules:
+        campus_block = "\n".join(missing_campus_rules)
+        if re.search(r"(?m)^[ \t]*-[ \t]*IP-CIDR,172\.16\.0\.0/12,", config):
+            config, _ = re.subn(
+                r"(?m)^([ \t]*-[ \t]*IP-CIDR,172\.16\.0\.0/12,)",
+                lambda m: f"{campus_block}\n{m.group(1)}",
+                config,
+                count=1,
+            )
+        elif re.search(r"(?m)^[ \t]*-[ \t]*MATCH,", config):
+            config, _ = re.subn(
+                r"(?m)^([ \t]*-[ \t]*MATCH,)",
+                lambda m: f"{campus_block}\n{m.group(1)}",
+                config,
+                count=1,
+            )
+        else:
+            config, _ = re.subn(
+                r"(?m)^rules:[ \t]*$",
+                lambda _m: f"rules:\n{campus_block}",
+                config,
+                count=1,
+            )
+
+    tail_rules: list[str] = []
+    if direct_rules_url or "night-cn-direct:" in config:
+        tail_rules.append("  - RULE-SET,night-cn-direct,DIRECT")
+    tail_rules.append("  - PROCESS-NAME,QQ.exe,💬 QQ/微信分流")
+    tail_rules.append("  - PROCESS-NAME,Weixin.exe,💬 QQ/微信分流")
+    tail_block = "\n".join(tail_rules)
+    if re.search(r"(?m)^[ \t]*-[ \t]*MATCH,", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*MATCH,)",
+            lambda m: f"{tail_block}\n{m.group(1)}",
+            config,
+            count=1,
+        )
+    else:
+        config, _ = re.subn(
+            r"(?m)^rules:[ \t]*$",
+            f"rules:\n{tail_block}",
+            config,
+            count=1,
+        )
+    return config
+
+
+def apply_normal_mode(config: str) -> str:
+    """Render dynamic normal split-routing config with simplified 4-group layout."""
+    # Remove unused IPv6-only proxy provider, legacy direct-whitelist, and campus night-cn-direct provider in normal mode.
+    config = re.sub(
+        r"(?m)^[ \t]{2}仅IPv6节点:[ \t]*\n(?:(?:[ \t]{4,}.*|[ \t]*)\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]{2}direct-whitelist:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]{2}night-cn-direct:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    normal_groups = (
+        "proxy-groups:\n"
+        "  - name: 🚀 节点选择\n"
+        "    type: select\n"
+        "    proxies: ['♻️ 自动选择', DIRECT]\n"
+        "    use: ['所有节点']\n"
+        "\n"
+        "  - name: ♻️ 自动选择\n"
+        "    type: url-test\n"
+        "    url: http://www.gstatic.com/generate_204\n"
+        "    interval: 300\n"
+        "    tolerance: 50\n"
+        "    lazy: false\n"
+        "    use: ['所有节点']\n"
+        "\n"
+        "  - name: 🛑 全球拦截\n"
+        "    type: select\n"
+        "    proxies: [REJECT, DIRECT]\n"
+        "\n"
+    )
+    config, replaced_groups = re.subn(
+        r"(?ms)^proxy-groups:[ \t]*\n.*?(?=^[A-Za-z0-9_-]+:[ \t]*(?:\n|$))",
+        normal_groups,
+        config,
+        count=1,
+    )
+    if replaced_groups == 0:
+        config, _ = re.subn(
+            r"(?ms)^proxy-groups:[ \t]*(?:\n.*)?$",
+            normal_groups,
+            config,
+            count=1,
+        )
+    normal_rules: list[str] = []
+    if re.search(r"(?m)^\s{2}reject:\s*$", config):
+        normal_rules.append("  - RULE-SET,reject,🛑 全球拦截")
+    normal_rules.extend([
+        "  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+        "  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+        "  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+        "  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+        "  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+        "  - IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+        "  - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve",
+        "  - GEOSITE,cn,DIRECT",
+        "  - GEOIP,CN,DIRECT",
+        "  - MATCH,🚀 节点选择",
+    ])
+    rules_block = "rules:\n" + "\n".join(normal_rules) + "\n"
+    config, _ = re.subn(r"(?ms)^rules:[ \t]*(?:\n.*)?$", rules_block, config, count=1)
+    return config
+
+
+def inline_direct_rules(
+    config: str, domains: list[str], ip_cidrs: list[str] | None = None
+) -> str:
+    """Strip legacy remote direct-whitelist/custom-direct rules and inline DOMAIN-SUFFIX & IP-CIDR(6) direct rules."""
+    config = re.sub(
+        r"(?m)^[ \t]{2}(?:custom-direct|direct-whitelist):[ \t]*\n(?:[ \t]{4,}.*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*RULE-SET,(?:custom-direct|direct-whitelist),DIRECT[ \t]*\n?",
+        "",
+        config,
+    )
+    to_insert = [
+        f"  - DOMAIN-SUFFIX,{dom},DIRECT"
+        for dom in domains
+        if f"DOMAIN-SUFFIX,{dom},DIRECT" not in config
+    ]
+    for cidr in (ip_cidrs or []):
+        rule_line = rt.format_direct_ip_rule(cidr, with_target=True)
+        if rule_line not in config:
+            to_insert.append(f"  - {rule_line}")
+    if not to_insert:
+        return config
+    block = "\n".join(to_insert)
+    config, _ = re.subn(
+        r"(?m)^rules:[ \t]*$",
+        lambda _match: f"rules:\n{block}",
+        config,
+        count=1,
+    )
+    return config
+
+
+def inline_cn_ipv6_rules(config: str, domains: list[str]) -> str:
+    """Idempotently inject or strip IPv6-only domestic direct outbound, group, and rules (campus mode)."""
+    proxy_name = "🆓 纯IPv6直连"
+    group_name = "6️⃣ 国内IPv6直连"
+    config = re.sub(
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🆓 纯IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*['\"]?(?:6️⃣|🇨🇳) 国内IPv6直连['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^[ \t]*-[ \t]*DOMAIN-SUFFIX,[^,\s]+,(?:6️⃣|🇨🇳) 国内IPv6直连[ \t]*\n?",
+        "",
+        config,
+    )
+    if not domains:
+        return config
+
+    v6_proxy_block = (
+        f"  - name: {rt.yaml_quote(proxy_name)}\n"
+        "    type: direct\n"
+        "    ip-version: ipv6\n"
+        "    udp: true\n"
+    )
+    config, _ = re.subn(
+        r"(?m)^proxies:[ \t]*$",
+        f"proxies:\n{v6_proxy_block.rstrip()}",
+        config,
+        count=1,
+    )
+    v6_group_block = (
+        f"  - name: {rt.yaml_quote(group_name)}\n"
+        "    type: select\n"
+        f"    proxies: [{rt.yaml_quote(proxy_name)}, '🆓 免流节点']\n"
+    )
+    config, _ = re.subn(
+        r"(?m)^proxy-groups:[ \t]*$",
+        f"proxy-groups:\n{v6_group_block.rstrip()}",
+        config,
+        count=1,
+    )
+    rule_block = "\n".join(f"  - DOMAIN-SUFFIX,{dom},{group_name}" for dom in domains)
+    if re.search(r"(?m)^[ \t]*-[ \t]*RULE-SET,night-cn-direct,DIRECT[ \t]*$", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*RULE-SET,night-cn-direct,DIRECT[ \t]*)$",
+            lambda m: f"{m.group(1)}\n{rule_block}",
+            config,
+            count=1,
+        )
+    elif re.search(r"(?m)^[ \t]*-[ \t]*PROCESS-NAME,QQ\.exe,", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*PROCESS-NAME,QQ\.exe,)",
+            lambda m: f"{rule_block}\n{m.group(1)}",
+            config,
+            count=1,
+        )
+    elif re.search(r"(?m)^[ \t]*-[ \t]*MATCH,", config):
+        config, _ = re.subn(
+            r"(?m)^([ \t]*-[ \t]*MATCH,)",
+            lambda m: f"{rule_block}\n{m.group(1)}",
+            config,
+            count=1,
+        )
+    else:
+        config, _ = re.subn(
+            r"(?m)^rules:[ \t]*$",
+            lambda _m: f"rules:\n{rule_block}",
+            config,
+            count=1,
+        )
+    return config
+
+
+EXTERNAL_NODE_HOOKS: list[object] = []
+EXTRA_PROXY_GROUP_HOOKS: list[object] = []
+PERSONAL_STATUS_GROUP_NAME = "📊 本人状态"
+
+
+def _fmt_gb_1dp(num_bytes: int) -> str:
+    """Format bytes rounded to 0.1 GB for ETag/304-friendly Clash status items."""
+    gb = max(0, int(num_bytes)) / float(rt.GIB)
+    return f"{gb:.1f} GB"
+
+
+def build_personal_status_items(
+    conn: sqlite3.Connection | None,
+    row: sqlite3.Row,
+    sub_mode: str,
+) -> list[str]:
+    """Build dual-mode virtual status items for the built-in 📊 本人状态 group.
+
+    Values are rounded to 0.1 GB with no minute-level timestamps so Clash
+    clients benefit from ETag / 304 caching without churn.
+    """
+    uid = int(row["id"])
+    active_stack, last_stack = rt.get_user_access_stack(uid)
+    effective_stack = active_stack if active_stack != "idle" else last_stack
+    used_bytes = int(row["upload_bytes"]) + int(row["download_bytes"])
+    quota_bytes = int(row["quota_bytes"])
+    used_str = _fmt_gb_1dp(used_bytes)
+    usage_line = (
+        f"📈 本月已用: {used_str} / 不限量"
+        if quota_bytes == 0
+        else f"📈 本月已用: {used_str} / {_fmt_gb_1dp(quota_bytes)}"
+    )
+    expires_raw = row["expires_at"] if "expires_at" in row.keys() else ""
+    expiry_line = (
+        "📅 有效期: 永久有效"
+        if row["is_admin"] or not expires_raw
+        else f"📅 有效期: {expires_raw}"
+    )
+
+    if sub_mode == "normal":
+        stack_label_map = {
+            "ipv4": "IPv4",
+            "ipv6": "IPv6",
+            "dual": "双栈",
+        }
+        stack_label = stack_label_map.get(effective_stack, "IPv4 / IPv6 / 双栈")
+        return [
+            "🌐 当前模式: 科学上网 (双栈择优)",
+            f"📡 当前接入: {stack_label}",
+            usage_line,
+            expiry_line,
+        ]
+
+    # campus mode: IPv4 warning + night-free status
+    if effective_stack in ("ipv4", "dual"):
+        stack_line = "⚠️ 警告: 检测到IPv4流量!"
+    else:
+        stack_line = "📡 当前接入: 纯IPv6免流 (安全)"
+
+    night_line = "🌙 夜间直连: 未开启"
+    if conn is not None:
+        try:
+            nf = rt.night_free_status(conn)
+            if nf.get("enabled"):
+                start = nf.get("start", rt.DEFAULT_NIGHT_FREE_START)
+                end = nf.get("end", rt.DEFAULT_NIGHT_FREE_END)
+                if nf.get("active"):
+                    night_line = f"🌙 夜间直连: 生效中 ({start}-{end})"
+                else:
+                    night_line = f"🌙 夜间直连: 已开启 ({start}-{end})"
+        except Exception:
+            pass
+
+    return [
+        stack_line,
+        night_line,
+        usage_line,
+        expiry_line,
+    ]
+
+
+def add_personal_status_group(
+    config: str,
+    conn: sqlite3.Connection | None,
+    row: sqlite3.Row,
+    sub_mode: str,
+) -> str:
+    """Inject unreferenced 📊 本人状态 select group backed by 127.0.0.1:1 placeholders."""
+    items = build_personal_status_items(conn, row, sub_mode)
+    if not items:
+        return config
+    placeholder_proxies = "".join(
+        f"  - name: {rt.yaml_quote(name)}\n"
+        "    type: socks5\n"
+        "    server: 127.0.0.1\n"
+        "    port: 1\n"
+        for name in items
+    )
+    group_block = (
+        f"  - name: {rt.yaml_quote(PERSONAL_STATUS_GROUP_NAME)}\n"
+        "    type: select\n"
+        "    proxies:\n"
+        + "".join(f"      - {rt.yaml_quote(name)}\n" for name in items)
+    )
+    updated, p_cnt = re.subn(
+        r"(?m)^proxies:[ \t]*$", f"proxies:\n{placeholder_proxies}", config, count=1
+    )
+    if p_cnt != 1:
+        return config
+    updated, g_cnt = re.subn(
+        r"(?m)^proxy-groups:[ \t]*$", f"proxy-groups:\n{group_block}", updated, count=1
+    )
+    if g_cnt != 1:
+        return config
+    return updated
+
+
+def render_subscriptions(conn: sqlite3.Connection) -> None:
+    template_path = rt.SUBSCRIBE_DIR / "clash-campus-free"
+    if not template_path.exists():
+        raise ManagerError("未找到 clash-campus-free 模板，请先启用订阅。")
+    rt.ensure_tuic_ports(conn)
+    template = template_path.read_text(encoding="utf-8")
+    base_url = rt.subscription_base_url()
+    everyone = rt.all_users(conn)
+    monthly_quota = rt.server_monthly_quota(conn)
+    direct_rules_cfg = rt.load_direct_rules_config(conn)
+    rt.USERS_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(rt.USERS_DIR, 0o700)
+    valid_tokens = {row["token"] for row in everyone}
+
+    for entry in rt.USERS_DIR.iterdir():
+        if entry.is_dir() and rt.TOKEN_RE.fullmatch(entry.name) and entry.name not in valid_tokens:
+            shutil.rmtree(entry)
+
+    for row in everyone:
+        user_dir = rt.USERS_DIR / row["token"]
+        user_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(user_dir, 0o700)
+        provider_url = f"{base_url}/user/{row['token']}/proxies"
+        direct_rules_url = f"{base_url}/user/{row['token']}/direct-rules"
+        config = re.sub(
+            r"(?m)^(\s*url:\s*)\S+/proxies(?:\?pool=auto)?\s*$",
+            lambda match: f"{match.group(1)}{provider_url}",
+            template,
+        )
+        config = re.sub(r"(?m)^(\s*interval:)\s*3600\s*$", r"\1 300", config)
+        sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
+        if sub_mode == "normal":
+            config = rt.apply_normal_mode(config)
+        else:
+            config = rt.apply_campus_mode(
+                config,
+                provider_url=provider_url,
+                direct_rules_url=direct_rules_url,
+            )
+        direct_domains = rt.user_effective_direct_domains(conn, row, direct_rules_cfg)
+        direct_ips = rt.user_effective_direct_ips(conn, row, direct_rules_cfg)
+        config = rt.inline_direct_rules(config, direct_domains, direct_ips)
+        cn_ipv6_domains = (
+            []
+            if sub_mode == "normal"
+            else rt.user_effective_cn_ipv6_domains(conn, row, direct_rules_cfg)
+        )
+        config = rt.inline_cn_ipv6_rules(config, cn_ipv6_domains)
+        config = rt.add_usage_proxy_group(config, row, everyone, monthly_quota)
+        config = add_personal_status_group(config, conn, row, sub_mode)
+        for group_hook in EXTRA_PROXY_GROUP_HOOKS:
+            config = group_hook(config, conn, row, sub_mode)
+        proxy_lines = rt.user_proxy_lines(row, everyone)
+        for node_hook in EXTERNAL_NODE_HOOKS:
+            proxy_lines.extend(node_hook(conn, row, sub_mode))
+        proxies = "proxies:\n" + "\n".join(proxy_lines) + "\n"
+        rt.atomic_write(user_dir / "clash-campus-free", config)
+        rt.atomic_write(user_dir / "proxies", proxies)
+
+__all__ = [
+    'EXTERNAL_NODE_HOOKS', 'EXTRA_PROXY_GROUP_HOOKS', 'PERSONAL_STATUS_GROUP_NAME',
+    '_fmt_gb_1dp', 'build_personal_status_items', 'add_personal_status_group',
+    'subscription_usage', 'subscription_userinfo_header', 'subscription_content_disposition',
+    'usage_status', 'base_proxy_lines', 'base_hy2_proxy_lines',
+    'subscription_base_url_state_path', 'subscription_base_url', 'yaml_quote', 'tuic_uuid',
+    'customize_proxy_line', '_synthesize_proxy_line_for_ip', 'user_proxy_lines',
+    'usage_proxy_name', 'subscription_summary_proxy_name', 'add_usage_proxy_group',
+    'apply_campus_mode', 'apply_normal_mode', 'inline_direct_rules', 'inline_cn_ipv6_rules',
+    'render_subscriptions',
+]
+
+_runtime.register_module('clash', sys.modules[__name__], __all__)
