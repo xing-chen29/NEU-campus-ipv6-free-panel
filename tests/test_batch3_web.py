@@ -59,6 +59,23 @@ class TestBatch3Web(unittest.TestCase):
         self.assertIn("data.collector", settings_js)
         self.assertIn("updateUserStatusSummary", users_js)
 
+    def test_mobile_responsive_rules_not_shadowed_by_cascade(self) -> None:
+        layout_css = (WEB / "css" / "layout.css").read_text(encoding="utf-8")
+        components_css = (WEB / "css" / "components.css").read_text(encoding="utf-8")
+
+        layout_media = layout_css.split("@media (max-width: 920px)", 1)[1]
+        for selector in (".admin-card-main", ".admin-stats", ".admin-actions", ".u-stats", ".qos-prof-grid", ".add-bar", ".site-list", ".placeholder-grid"):
+            self.assertNotIn(
+                selector,
+                layout_media,
+                f"{selector} mobile override must live in components.css after desktop rules",
+            )
+            self.assertIn(selector, components_css.split("@media (max-width: 920px)", 1)[1])
+
+        self.assertIn("@media (max-width: 600px)", components_css)
+        self.assertIn(".u-top { flex-direction: column;", components_css)
+        self.assertIn("overflow-x: clip;", (WEB / "css" / "theme.css").read_text(encoding="utf-8"))
+
     def test_es_modules_syntax_with_node_if_available(self) -> None:
         node = shutil.which("node")
         if not node:

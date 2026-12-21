@@ -83,7 +83,7 @@
   background: var(--surface);
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
   border-radius: 16px; padding: 16px 20px; box-shadow: var(--shadow-sm);
-  display: flex; flex-direction: column; gap: 12px;
+  display: flex; flex-direction: column; gap: 12px; min-width: 0;
 }
 .admin-card-head {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -114,7 +114,7 @@
 .ov-card {
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
   padding: 18px 20px; display: flex; flex-direction: column; justify-content: space-between;
-  min-height: 182px; box-shadow: var(--shadow-sm);
+  min-height: 182px; min-width: 0; box-shadow: var(--shadow-sm);
 }
 .v-label {
   font-size: 12px; color: var(--muted);
@@ -195,7 +195,7 @@
 .quota-row strong.danger { color: var(--danger); }
 
 /* System Health Grid */
-.sys-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0; }
+.sys-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0; }
 .sys-pill { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; }
 .sys-pill span { display: block; font-size: 11px; color: var(--muted); }
 .sys-pill strong { font-size: 15px; font-variant-numeric: tabular-nums; display: block; margin-top: 2px; color: var(--text); }
@@ -212,7 +212,7 @@
 .u-card {
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
   padding: 18px 20px; display: flex; flex-direction: column; gap: 13px;
-  box-shadow: var(--shadow-sm);
+  min-width: 0; box-shadow: var(--shadow-sm);
   transition: border-color .15s, box-shadow .15s;
 }
 .u-card:hover { border-color: var(--muted); box-shadow: var(--shadow-md); }
@@ -228,7 +228,7 @@
 .u-name { font-size: 15px; font-weight: 700; word-break: break-all; }
 .u-role { font-size: 11px; color: var(--muted); }
 .u-note { font-size: 12px; color: var(--muted); margin-top: 1px; word-break: break-word; }
-.u-ports { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
+.u-ports { font-size: 11px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .u-badges { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .u-stats {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
@@ -248,7 +248,7 @@
 /* Placeholder & Settings Cards */
 .card-panel {
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px;
-  padding: 22px 24px; box-shadow: var(--shadow-sm);
+  padding: 22px 24px; min-width: 0; box-shadow: var(--shadow-sm);
 }
 .placeholder-grid {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 18px;
@@ -355,7 +355,7 @@ dialog.dlg-closing::backdrop { opacity: 0; }
 }
 .dialog-title { margin: 0; font-size: 17px; font-weight: 700; }
 .dialog-copy { margin: 0; font-size: 13px; color: var(--muted); line-height: 1.55; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .mono-box {
   width: 100%; padding: 9px 11px; border-radius: 9px;
   border: 1px solid var(--line); background: var(--surface-2); color: var(--text);
@@ -578,3 +578,37 @@ dialog.dlg-closing::backdrop { opacity: 0; }
 .ip-fam.v6 { background: color-mix(in srgb, var(--good) 14%, transparent); color: var(--good); }
 .ip-addr { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; }
 .ip-empty { font-size: 12px; color: var(--muted); padding: 4px 2px; }
+
+/* Responsive component overrides (must stay after desktop rules above) */
+@media (max-width: 920px) {
+  .placeholder-grid, .site-list { grid-template-columns: 1fr; }
+  .admin-card-main { grid-template-columns: 1fr; gap: 12px; }
+  .admin-actions { justify-content: flex-start; }
+  .admin-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .qos-prof-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .add-bar { grid-template-columns: 1fr; }
+  .u-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 600px) {
+  .ov-card, .u-card, .admin-card, .card-panel { padding: 15px 14px; }
+  .admin-card-head .u-badges { justify-content: flex-start; }
+  .admin-card .v-label, .u-card .v-label { flex-wrap: wrap; row-gap: 2px; }
+  .u-top { flex-direction: column; align-items: stretch; gap: 10px; }
+  .u-badges { justify-content: flex-start; }
+  .u-foot, .admin-actions { flex-wrap: wrap; }
+  .quota-body { gap: 14px; }
+  .donut-wrap, .donut-svg { width: 98px; height: 98px; flex-basis: 98px; }
+  .donut-pct { font-size: 18px; }
+  .sys-grid { gap: 8px; }
+  .sys-pill { padding: 9px 10px; }
+  .sys-collector-detail { white-space: normal; word-break: break-word; }
+  .v-big { font-size: 24px; }
+  .dialog-body { padding: 18px 16px; }
+}
+
+@media (max-width: 380px) {
+  .quota-body { flex-direction: column; align-items: flex-start; }
+  .quota-kv { width: 100%; }
+  .danger-row { grid-template-columns: 1fr; }
+}
