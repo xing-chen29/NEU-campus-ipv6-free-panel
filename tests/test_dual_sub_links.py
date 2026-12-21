@@ -242,6 +242,87 @@ class TestDualSubscriptionLinks(unittest.TestCase):
             core_sh,
         )
 
+    def test_deprecated_sing_box_stub_and_migration_doc(self) -> None:
+        import shutil
+        import subprocess
+
+        stub = PROJECT_ROOT / "sing-box.sh"
+        doc = PROJECT_ROOT / "docs" / "MIGRATION_FROM_V1.md"
+        self.assertTrue(stub.is_file())
+        self.assertTrue(doc.is_file())
+        raw = stub.read_bytes()
+        self.assertNotIn(b"\r\n", raw, "sing-box.sh must use LF line endings")
+        bash = r"D:\Git\bin\bash.exe" if Path(r"D:\Git\bin\bash.exe").is_file() else shutil.which("bash")
+        if bash:
+            chk = subprocess.run([bash, "-n", str(stub)], capture_output=True, text=True, check=False)
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+            run = subprocess.run([bash, str(stub)], capture_output=True, text=True, encoding="utf-8", check=False)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("docs/MIGRATION_FROM_V1.md", run.stdout)
+            self.assertIn("install.sh", run.stdout)
+
+    def test_db_init_tolerates_duplicate_column_race(self) -> None:
+        import sqlite3
+        from unittest import mock
+
+        race_db = self.root / "race.db"
+        raw = sqlite3.connect(str(race_db))
+        raw.execute(
+            """CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                token TEXT NOT NULL UNIQUE,
+                password TEXT NOT NULL,
+                port INTEGER NOT NULL UNIQUE,
+                quota_bytes INTEGER NOT NULL DEFAULT 0,
+                upload_bytes INTEGER NOT NULL DEFAULT 0,
+                download_bytes INTEGER NOT NULL DEFAULT 0,
+                last_upload_counter INTEGER NOT NULL DEFAULT 0,
+                last_download_counter INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                sub_mode TEXT NOT NULL DEFAULT 'campus',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        raw.commit()
+        raw.close()
+
+        real_connect = sqlite3.connect
+        raised = {"flag": False}
+
+        class _RacyConn:
+            def __init__(self, inner: sqlite3.Connection) -> None:
+                self._inner = inner
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+            def __setattr__(self, name: str, value):
+                if name == "_inner":
+                    super().__setattr__(name, value)
+                else:
+                    setattr(self._inner, name, value)
+
+            def execute(self, sql: str, params=()):
+                if not raised["flag"] and "ALTER TABLE users ADD COLUMN allowed_modes" in sql:
+                    raised["flag"] = True
+                    # Simulate another process having added allowed_modes concurrently
+                    self._inner.execute("ALTER TABLE users ADD COLUMN allowed_modes TEXT NOT NULL DEFAULT 'campus'")
+                    raise sqlite3.OperationalError("duplicate column name: allowed_modes")
+                return self._inner.execute(sql, params)
+
+        old_db = db.DB_PATH
+        db.DB_PATH = race_db
+        try:
+            with mock.patch("panel.db.sqlite3.connect", side_effect=lambda *a, **kw: _RacyConn(real_connect(*a, **kw))):
+                conn = db.connect()
+                conn.close()
+            self.assertTrue(raised["flag"])
+        finally:
+            db.DB_PATH = old_db
+
 
 if __name__ == "__main__":
     unittest.main()

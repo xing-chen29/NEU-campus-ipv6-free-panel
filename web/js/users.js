@@ -311,7 +311,6 @@ export function renderUsers() {
           </div>
         </div>
         <div class="admin-actions">
-          <button class="btn sm" type="button" data-action="copy" data-user="${uname}">复制订阅</button>
           <button class="btn sm primary" type="button" data-action="manage" data-user="${uname}">管理员设置</button>
         </div>
       </div>
@@ -394,7 +393,6 @@ export function renderUsers() {
       </div>
 
       <div class="u-foot">
-        <button class="btn sm" type="button" data-action="copy" data-user="${uname}">复制订阅</button>
         <button class="btn sm primary" type="button" data-action="manage" data-user="${uname}">管理</button>
       </div>
     </article>`;
@@ -437,7 +435,6 @@ export function renderUsers() {
       </td>
       <td>
         <div class="t-actions">
-          <button class="btn sm" type="button" data-action="copy" data-user="${uname}">复制订阅</button>
           <button class="btn sm primary" type="button" data-action="manage" data-user="${uname}">管理</button>
         </div>
       </td>
@@ -622,9 +619,7 @@ export function handleUserAction(e) {
   if (!btn) return;
   const user = state.users.find(u => u.username === btn.dataset.user);
   if (!user) return;
-  if (btn.dataset.action === 'copy') {
-    copyText(user.subscription, `${user.username} 的订阅地址已复制`);
-  } else if (btn.dataset.action === 'manage') {
+  if (btn.dataset.action === 'manage') {
     openDrawer(user);
   }
 }

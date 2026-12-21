@@ -175,7 +175,7 @@
           <div class="v-sub" style="margin-top:3px">规则直接内联进用户订阅配置 · 客户端自动或手动更新订阅时同步生效，零额外轮询开销</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <input type="file" id="dr-file-input" accept=".yaml,.yml,.csv,.json" hidden>
+          <input type="file" id="dr-file-input" accept=".yaml,.yml,.csv,.json" aria-label="选择要导入的规则文件" hidden>
           <button class="btn sm" type="button" id="dr-import-btn">导入规则</button>
           <button class="btn sm" type="button" id="dr-export-csv-btn">导出 CSV</button>
           <button class="btn sm" type="button" id="dr-export-json-btn">导出 JSON</button>
@@ -250,11 +250,11 @@
             <label>校园网免费时间段（24小时制 HH:MM，支持跨午夜，北京时间UTC+8）</label>
             <div class="speed-grid">
               <div class="speed-sub">
-                <span>开始时间</span>
+                <label for="set-night-start">开始时间</label>
                 <input class="input" id="set-night-start" type="text" maxlength="5" value="00:00" placeholder="00:00" inputmode="numeric" autocomplete="off" required>
               </div>
               <div class="speed-sub">
-                <span>结束时间</span>
+                <label for="set-night-end">结束时间</label>
                 <input class="input" id="set-night-end" type="text" maxlength="5" value="05:00" placeholder="05:00" inputmode="numeric" autocomplete="off" required>
               </div>
             </div>
@@ -413,11 +413,11 @@
                 <label>网速上限（Mbps）</label>
                 <div class="speed-grid">
                   <div class="speed-sub">
-                    <span>下载上限</span>
+                    <label for="d-down-mbps">下载上限</label>
                     <input class="input" id="d-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="0=不限">
                   </div>
                   <div class="speed-sub">
-                    <span>上传上限</span>
+                    <label for="d-up-mbps">上传上限</label>
                     <input class="input" id="d-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="0=不限">
                   </div>
                 </div>
@@ -531,11 +531,11 @@
                 <label>网速上限（Mbps）</label>
                 <div class="speed-grid">
                   <div class="speed-sub">
-                    <span>下载上限</span>
+                    <label for="c-down-mbps">下载上限</label>
                     <input class="input" id="c-down-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="0=不限">
                   </div>
                   <div class="speed-sub">
-                    <span>上传上限</span>
+                    <label for="c-up-mbps">上传上限</label>
                     <input class="input" id="c-up-mbps" type="number" min="0" max="100000" step="1" value="0" inputmode="numeric" placeholder="0=不限">
                   </div>
                 </div>

@@ -796,6 +796,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._error(400, str(exc))
         except (OSError, sqlite3.Error, subprocess.SubprocessError):
             self._error(500, "服务器处理请求失败。请查看 sb-user-web 服务日志。")
+        except Exception as exc:
+            sys.stderr.write(f"[sb-user-web] unhandled {type(exc).__name__}: {exc}\n")
+            self._error(500, "服务器处理请求失败。请查看 sb-user-web 服务日志。")
         finally:
             pending = bool(getattr(rt._reload_local, "pending", False))
             rt._reload_local.defer = False

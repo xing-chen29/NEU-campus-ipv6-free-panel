@@ -146,7 +146,8 @@ bash install.sh
 >
 > - **内核网络调优**：自动写入`/etc/sysctl.d/99-neu-bbr.conf`（开启`BBR + fq`队列、`nf_conntrack_max=262144`及`16 MB`UDP读写缓冲区）并立即生效。
 > - **三服务分离架构**：自动配置并启动`sing-box.service`、独立`sb-user-nginx.service`（`/etc/sing-box/nginx.conf`，`Type=forking`并自动禁用系统默认`nginx.service`）与`sb-user-web.service`（内置`CollectorThread`后台采集线程：每30s采样防火墙计数器至内存保持60s访问栈窗口，每180s及优雅退出时落盘SQLite并执行超额/到期策略检查）。
-> - **自动初始化与快捷命令**：自动执行`sb-user init`、创建首个不限量管理员（默认`admin`）并生成`sb-user render`；同时安装`/usr/bin/sb-user`与`/usr/local/bin/sb`快捷命令（交互式`sb-user menu`终端菜单计划在后续版本补充，目前`sb`直接透传至`sb-user`CLI，无参运行`sb`显示帮助）。
+> - **自动初始化与快捷命令**：自动执行`sb-user init`、创建首个不限量管理员（默认`admin`）并生成`sb-user render`；同时安装`/usr/bin/sb-user`与`/usr/local/bin/sb`快捷命令（输入`sb`或`sb-user menu`即可进入交互式终端管理菜单，支持查看状态、新建用户、设置双订阅模式、服务控制、体检与备份回滚）。
+> - **旧版（v1.1.0）迁移升级**：旧版`sing-box.sh`已改为升级提示桩，保留旧数据库平滑迁移、热更新与回滚步骤见[docs/MIGRATION_FROM_V1.md](docs/MIGRATION_FROM_V1.md)。
 > - **请勿在同一台服务器混装其他sing-box / Hysteria2脚本**，否则会导致端口和服务冲突。
 
 ### 3.2 查看管理员订阅与创建其他用户
@@ -160,14 +161,22 @@ sb-user login-url
 # 查看管理员的节点参数与订阅链接
 sb-user show admin
 
-# 按需新建普通用户（例：alice，月限额50GB；0表示不限量）
+# 按需新建普通用户（例：alice，月限额50GB；可用 --modes campus|normal|both 指定启用链接）
 sb-user add alice 50
+sb-user add bob 50 --modes both
+
+# 随时控制某个用户启用哪个订阅链接（共用同一端口与流量额度）
+sb-user mode alice normal   # 仅启用 /normal（/campus 与旧链接返回403）
+sb-user mode alice both     # 同时启用 /campus 与 /normal
 ```
 
 终端会输出：
 
 - 独立**Hysteria2端口**与**TUIC端口 / UUID / 密码**
-- **订阅地址**：`http://<服务器IP>:<端口>/user/<64位令牌>/clash-campus-free`
+- **双订阅地址**：
+  - 校园免流：`http://<服务器IP>:<端口>/user/<64位令牌>/campus`
+  - 科学上网：`http://<服务器IP>:<端口>/user/<64位令牌>/normal`
+  - 旧版兼容（桥接免流，仅启用`campus`时生效）：`http://<服务器IP>:<端口>/user/<64位令牌>/clash-campus-free`
 - **管理员控制台固定地址（30天免密）**：`http://<服务器IP>:<端口>/admin`
 - **首次一次性登录链接（5分钟有效、点一次即废）**：`http://<服务器IP>:<端口>/admin/login/<64位一次性码>`
 

@@ -197,61 +197,75 @@ def connect() -> sqlite3.Connection:
         """
     )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
-    if "tuic_port" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN tuic_port INTEGER NOT NULL DEFAULT 0 CHECK (tuic_port >= 0)"
-        )
-    if "disabled_reason" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN disabled_reason TEXT NOT NULL DEFAULT ''"
-        )
-    if "note" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN note TEXT NOT NULL DEFAULT ''"
-        )
-    if "expires_at" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''"
-        )
-    if "sub_mode" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN sub_mode TEXT NOT NULL DEFAULT 'campus' "
-            "CHECK (sub_mode IN ('campus', 'normal'))"
-        )
-    if "allowed_modes" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN allowed_modes TEXT NOT NULL DEFAULT 'campus'"
-        )
+
+    def _add_column_if_missing(col_name: str, ddl: str) -> bool:
+        if col_name in columns:
+            return False
+        try:
+            conn.execute(ddl)
+            columns.add(col_name)
+            return True
+        except sqlite3.OperationalError as exc:
+            if "duplicate column name" in str(exc).lower():
+                columns.add(col_name)
+                return False
+            raise
+
+    _add_column_if_missing(
+        "tuic_port",
+        "ALTER TABLE users ADD COLUMN tuic_port INTEGER NOT NULL DEFAULT 0 CHECK (tuic_port >= 0)",
+    )
+    _add_column_if_missing(
+        "disabled_reason",
+        "ALTER TABLE users ADD COLUMN disabled_reason TEXT NOT NULL DEFAULT ''",
+    )
+    _add_column_if_missing(
+        "note",
+        "ALTER TABLE users ADD COLUMN note TEXT NOT NULL DEFAULT ''",
+    )
+    _add_column_if_missing(
+        "expires_at",
+        "ALTER TABLE users ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''",
+    )
+    _add_column_if_missing(
+        "sub_mode",
+        "ALTER TABLE users ADD COLUMN sub_mode TEXT NOT NULL DEFAULT 'campus' "
+        "CHECK (sub_mode IN ('campus', 'normal'))",
+    )
+    if _add_column_if_missing(
+        "allowed_modes",
+        "ALTER TABLE users ADD COLUMN allowed_modes TEXT NOT NULL DEFAULT 'campus'",
+    ):
         conn.execute(
             "UPDATE users SET allowed_modes = CASE "
             "WHEN sub_mode IN ('campus', 'normal') THEN sub_mode ELSE 'campus' END"
         )
-    if "direct_rule_groups" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN direct_rule_groups TEXT NOT NULL "
-            f"DEFAULT '{rt.DEFAULT_USER_DIRECT_RULE_GROUPS_JSON}'"
-        )
+    if _add_column_if_missing(
+        "direct_rule_groups",
+        "ALTER TABLE users ADD COLUMN direct_rule_groups TEXT NOT NULL "
+        f"DEFAULT '{rt.DEFAULT_USER_DIRECT_RULE_GROUPS_JSON}'",
+    ):
         if "direct_rules_enabled" in columns:
             conn.execute(
                 "UPDATE users SET direct_rule_groups='[]' WHERE direct_rules_enabled=0"
             )
-    if "assigned_ips" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN assigned_ips TEXT NOT NULL DEFAULT '[]'"
-        )
-    if "down_mbps" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0)"
-        )
-    if "up_mbps" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0)"
-        )
-    if "priority" not in columns:
-        conn.execute(
-            "ALTER TABLE users ADD COLUMN priority TEXT NOT NULL DEFAULT 'standard' "
-            "CHECK (priority IN ('admin', 'vip', 'standard'))"
-        )
+    _add_column_if_missing(
+        "assigned_ips",
+        "ALTER TABLE users ADD COLUMN assigned_ips TEXT NOT NULL DEFAULT '[]'",
+    )
+    _add_column_if_missing(
+        "down_mbps",
+        "ALTER TABLE users ADD COLUMN down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0)",
+    )
+    _add_column_if_missing(
+        "up_mbps",
+        "ALTER TABLE users ADD COLUMN up_mbps INTEGER NOT NULL DEFAULT 0 CHECK (up_mbps >= 0)",
+    )
+    if _add_column_if_missing(
+        "priority",
+        "ALTER TABLE users ADD COLUMN priority TEXT NOT NULL DEFAULT 'standard' "
+        "CHECK (priority IN ('admin', 'vip', 'standard'))",
+    ):
         conn.execute(
             "UPDATE users SET priority='admin', down_mbps=0, up_mbps=0, assigned_ips='[]' WHERE is_admin=1"
         )

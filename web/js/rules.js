@@ -567,8 +567,8 @@ export function renderDirectRules() {
       <span class="badge${isGroupOn ? ' good' : ''}">${isGroupOn ? '本组生效中' : '本组已关闭'}</span>
     </div>
     <div class="add-bar">
-      <input class="input" id="dr-new-domain" placeholder="${inputPlaceholder}" autocomplete="off">
-      <input class="input" id="dr-new-label" maxlength="64" placeholder="备注名（可选）" autocomplete="off">
+      <input class="input" id="dr-new-domain" aria-label="直连域名或IP地址" placeholder="${inputPlaceholder}" autocomplete="off">
+      <input class="input" id="dr-new-label" aria-label="备注名（可选）" maxlength="64" placeholder="备注名（可选）" autocomplete="off">
       <button class="btn primary" type="button" id="dr-add-btn">＋ 添加到此分组</button>
     </div>
     <div class="add-preview" id="dr-add-preview">${defaultPreview}</div>

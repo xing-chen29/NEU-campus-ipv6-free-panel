@@ -76,6 +76,11 @@ class TestBatch3Web(unittest.TestCase):
         self.assertIn(".u-top { flex-direction: column;", components_css)
         self.assertIn("overflow-x: clip;", (WEB / "css" / "theme.css").read_text(encoding="utf-8"))
 
+        users_js = (WEB / "js" / "users.js").read_text(encoding="utf-8")
+        self.assertNotIn('data-action="copy"', users_js)
+        self.assertIn('id="d-links-list"', (WEB / "index.html").read_text(encoding="utf-8"))
+        self.assertIn('id="reset-result-links"', (WEB / "index.html").read_text(encoding="utf-8"))
+
     def test_es_modules_syntax_with_node_if_available(self) -> None:
         node = shutil.which("node")
         if not node:
