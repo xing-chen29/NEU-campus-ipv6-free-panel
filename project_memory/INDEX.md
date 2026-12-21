@@ -5,7 +5,7 @@
 - **运行环境硬约束**：
   - VPS端：全新**Ubuntu 20.04+ / Debian 11+**双栈VPS（推荐Ubuntu 24.04 / Debian 12），**Python 3.8.2+**（`sb-user.py`与`panel/`仅使用Python 3.8标准库，严禁Python 3.9+/3.10+运行时语法或API）。
   - 前端：`web/`模块化原生HTML/CSS/ES Modules（零外部CDN、零npm/构建工具，受严格CSP `script-src 'self'`约束）。
-  - 分发方式：已合并至`main`并发布`v2.0.0`（`f091f1e`）；旧版`sing-box.sh`仅保留为升级提示桩（打印迁移指南链接与新命令后退出`1`），新装统一使用`install.sh`+`install/`与CI构建扁平Release压缩包`neu-panel-<tag>.tar.gz`；旧库迁移/回滚指南见`docs/MIGRATION_FROM_V1.md`。
+  - 分发方式：已合并至`main`并发布`v2.0.2`；旧版`sing-box.sh`仅保留为升级提示桩（打印迁移指南链接与新命令后退出`1`），新装统一使用`install.sh`+`install/`与CI构建扁平Release压缩包`neu-panel-<tag>.tar.gz`；旧库迁移/回滚指南见`docs/MIGRATION_FROM_V1.md`。
   - 本地语法检查：Node 22+用于执行`node --check web/js/*.js`（ES Modules校验）。
 
 ## 核心文件导航
@@ -15,7 +15,7 @@
   - `db.py`（SQLite WAL连接/自动迁移/进程锁/原子写）
   - `policy.py`（配额/UTC+8账单周期/到期/QoS/夜间免费时段策略）
   - `rules.py`（6组自托管直连规则/`direct_ips`/`cn_ipv6`与SSRF安全探测）
-  - `clash.py`（双模式订阅渲染、管理员`🖥️ 管理状态`+`📈 流量统计`、普通用户`📊 本人状态`+`📊 整体流量检测`、`type: direct`无Timeout占位、Phase 2扩展钩子）
+  - `clash.py`（双模式订阅渲染、无占位假节点、`reorder_proxy_groups()`安全重排、`proxies: []`规范化、`Subscription-Userinfo`头承载用量/到期、Phase 2扩展钩子）
   - `netops.py`（Hy2/TUIC入站渲染、BT屏蔽路由`05_sbuser_bt_block_route.json`、`SB_USER_ALLOW`双栈防链顺序、计数器与3级QoS `tc`）
   - `monitor.py`（`collect_usage`、实时网速、`sing-box`/CPU/内存/磁盘、`collector_health_payload`与30天历史）
   - `sysops.py`（服务控制、`journalctl`日志、`systemd-run`防断SSH重载、一键体检、SQLite备份导出、`sing-box`内核备份回滚）

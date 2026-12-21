@@ -18,7 +18,7 @@
 
 ## 4. 科学上网（`normal`）与校园免流（`campus`）双模式订阅
 - **订阅命名**：保持URL路径`/user/<token>/clash-campus-free`不变（切模式不失效），通过RFC 5987 `Content-Disposition`响应头按模式输出`科学上网` / `校园免流`（不带`.yaml`后缀，因为Clash Verge Rev会原样显示`filename*`）。
-- **分组精简**：`normal`模式移除`仅IPv6节点`、`💬 QQ/微信分流`和`🆓 免流节点`，仅保留`📊 本人状态`、`📊 整体流量检测`、`🚀 节点选择`（默认`♻️ 自动选择`+`DIRECT`）、`♻️ 自动选择`（`url-test`+`lazy: false`）、`🛑 全球拦截`，兜底`MATCH,🚀 节点选择`。
+- **分组精简**：`normal`模式移除`仅IPv6节点`、`💬 QQ/微信分流`和`🆓 免流节点`，仅保留`🚀 节点选择`（默认`♻️ 自动选择`+`DIRECT`）、`♻️ 自动选择`（`url-test`+`lazy: false`）、`🛑 全球拦截`，兜底`MATCH,🚀 节点选择`。
 
 ## 5. 监控与历史接口无锁读 + 零增量跳过写库
 - **采用方案**：`GET /admin/api/system`（5秒）和`GET /admin/api/history`（60秒）均走SQLite只读连接（WAL模式），不获取`process_lock()`，避免高频轮询阻塞写操作。
@@ -45,12 +45,9 @@
   - `render_inbounds()`同步写入`05_sbuser_bt_block_route.json`（`{"protocol": "bittorrent", "action": "reject"}`），从`sing-box`路由层阻断BT流量。
 - **原因**：`SB_USER_ALLOW`规则动作是`ACCEPT`，若排在`SBU_IN`（动作`RETURN`）前面会导致入站包直接放行而绕过流量统计。
 
-## 11. Clash状态与流量分组按角色分工 + `type: direct`无Timeout占位
-- **采用方案**：
-  - 管理员订阅拆分为去重的两个分组：`🖥️ 管理状态`（接入栈`纯IPv6`/`IPv4`/`双栈`/`待连接`且绝不报IPv4警告、订阅模式、`campus`夜间直连窗口、月池重置倒计时）与`📈 流量统计`（紧凑短格式`🌐 全服: 226.7G / 4.00T (5.5%)`、`👑 admin: 170.8G`、`👤 user: 7.9G / 300G` / `(共享)` / `[停用]` / `[超额]`，避免Clash 3列卡片截断）。
-  - 普通用户保持`📊 本人状态`（保留`campus`模式下`⚠️ 警告: 检测到IPv4流量!`安全提示，精简用量与有效期文案）与`📊 整体流量检测`（严格隐私隔离，仅本人1张卡）。
-  - 全员状态分组占位节点统一从`socks5(127.0.0.1:1)`改为`type: direct`（`udp: true`），消除Clash Verge测速满屏红字`Timeout`。
-- **细节取舍**：数值采用`0.1G`/整数`G`/`0.01T`紧凑取整且不写分钟级时间戳，保证`ETag`/`304`稳定。
+## 11. 移除Clash占位状态/流量分组，改由`Subscription-Userinfo`承载（v2.0.1修订）
+- **变更原因**：HarmonyOS `TunBox`等客户端会把所有`type: direct`节点名替换为字面量`DIRECT`并默认选中首组，导致满屏空白`DIRECT`卡片和`已连接 DIRECT`误导。
+- **采用方案**：`_render_user_clash_config()`不再注入`📊 本人状态`/`🖥️ 管理状态`/`📊 整体流量检测`/`📈 流量统计`占位组（辅助函数保留兼容导出）；改为调用无损`reorder_proxy_groups()`确保主路由组始终在首位（`campus`为`🆓 免流节点`，`normal`为`🚀 节点选择`，未知扩展组置于`🛑 全球拦截`前），并将无`direct`节点时的空`proxies:`规范化为`proxies: []`。用量与到期继续通过`Subscription-Userinfo`响应头和`/admin`展示。
 
 ## 12. 前端`web/` ES Modules拆分与严格CSP
 - **采用方案**：将`admin-page.html`拆分为`web/index.html`、`web/css/{theme,layout,components}.css`与7个原生ES Modules（`web/js/*.js`），由`AdminWebHandler`的`/admin/static/*`路由（带路径穿越与后缀白名单校验）分发，响应头启用`script-src 'self'`（彻底移除`script-src 'unsafe-inline'`）。

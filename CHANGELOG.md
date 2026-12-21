@@ -2,6 +2,19 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [v2.0.2] — 2026-12-21
+
+### `/admin` UX Copy Polish & Documentation Sync
+- **Concise `/admin` Copy (`web/`)**: Audited and streamlined user-visible text across `web/index.html` and `web/js/{api,settings,users,rules}.js` using `ux-writer` principles — shortened night-free help text, removed internal implementation jargon (`Linux HTB + prio + fq_codel`, `prio 0`, `Linux tc`, `inline/polling`) from primary UI labels, stopped mutating button labels into loading statuses (`loadingText`), unified `订阅链接` terminology and `0表示不限量` wording, tightened reset confirmation copy, and normalized CJK/English/number spacing.
+- **Documentation Sync**: Updated `README.md` and `project_memory/` to reflect the removal of placeholder Clash status/traffic groups and the current `campus` (5–6 groups) / `normal` (3 groups) ordering.
+
+## [v2.0.1] — 2026-12-21
+
+### Clash Client Compatibility (`TunBox` / Mihomo)
+- **Removed Placeholder Status/Traffic Groups (`panel/clash.py`)**: Stopped injecting fake `type: direct` placeholder nodes/groups (`📊 本人状态`, `🖥️ 管理状态`, `📊 整体流量检测`, `📈 流量统计`) into rendered Clash YAML so clients like HarmonyOS `TunBox` no longer display blank `DIRECT` cards or default-select a fake group. Usage and expiry remain accurately reported via the `Subscription-Userinfo` header and `/admin`.
+- **Lossless Group Reordering & Explicit Empty `proxies: []`**: Added `reorder_proxy_groups()` to place the primary routing selector first (`🆓 免流节点` for `campus`, `🚀 节点选择` for `normal`, custom groups before `🛑 全球拦截`), safely bailing out unchanged on comments/2-space nested lists/flow styles while preserving blank lines inside groups verbatim. Normalized bare empty `proxies:` sections to `proxies: []` after hooks and reordering.
+- **Regression Tests**: Updated `test_sb_user.py`, `tests/test_batch1_panel.py`, `tests/test_batch2_deploy.py`, and `tests/test_dual_sub_links.py`, adding `test_reorder_proxy_groups_lossless_edge_cases`.
+
 ## [v2.0.0] — 2026-12-21
 
 ### Dual Subscription Modes, UI Redesign, Mobile Fixes & Migration Safety
