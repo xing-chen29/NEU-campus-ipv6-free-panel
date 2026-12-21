@@ -596,8 +596,8 @@ export function openDrawer(user) {
     $('#d-down-mbps').value = Number(user.down_mbps || 0);
     $('#d-up-mbps').value = Number(user.up_mbps || 0);
     $('#d-speed-help').textContent = state.tcSupported
-      ? 'Hysteria2原生限速，TUIC下载由Linux tc限速。'
-      : 'Hysteria2原生限速，当前未检测到Linux tc、TUIC暂不限速。';
+      ? 'Hysteria2和TUIC下载均按上限限速。'
+      : 'Hysteria2按上限限速；当前系统不支持tc，TUIC暂不限速。';
     renderIpPicker($('#d-ip-list'), user.assigned_ips || []);
     $('#d-toggle-btn').textContent = user.enabled ? '停用用户' : '启用用户';
   }
@@ -650,7 +650,7 @@ export function initUsers() {
       if (!(input instanceof HTMLInputElement) || input.type !== 'checkbox') return;
       if (!readModeChecks(container).length) {
         input.checked = true;
-        toast('至少保留 1 种启用订阅模式', true);
+        toast('至少保留1个订阅链接', true);
       }
       if (container.id === 'd-modes') {
         const user = state.users.find(u => u.username === state.drawerUser);
@@ -739,7 +739,7 @@ export function initUsers() {
     if (!user) return;
     const allowedModes = readModeChecks($('#d-modes'));
     if (!allowedModes.length) {
-      toast('至少保留 1 种启用订阅模式', true);
+      toast('至少保留1个订阅链接', true);
       return;
     }
     let payload;
@@ -752,18 +752,18 @@ export function initUsers() {
     } else {
       const expiresAt = $('#d-exp').value.trim();
       if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
-        toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
+        toast('到期日期格式不正确，请输入4位年份（YYYY-MM-DD）', true);
         return;
       }
       const quotaGb = Number($('#d-quota').value);
       if (!Number.isFinite(quotaGb) || quotaGb < 0) {
-        toast('流量限额必须为不小于 0 的数字', true);
+        toast('流量限额必须为不小于0的数字', true);
         return;
       }
       const downMbps = parseMbpsInput($('#d-down-mbps').value);
       const upMbps = parseMbpsInput($('#d-up-mbps').value);
       if (downMbps === null || upMbps === null) {
-        toast('网速上限请填写 0–100000 之间的整数（0 表示不限速）', true);
+        toast('网速上限请填写0–100000之间的整数（0表示不限速）', true);
         return;
       }
       payload = {
@@ -782,10 +782,9 @@ export function initUsers() {
       `/users/${encodeURIComponent(user.username)}/profile`,
       'PATCH',
       payload,
-      `已保存 ${user.username} 的设置`,
+      `已保存${user.username}的设置`,
       {
         btn: $('#d-save'),
-        loadingText: '保存中…',
         overlayContainer: manageDialog,
         loadingTitle: '正在保存…',
         loadingSub: '更新数据库与用户订阅',
@@ -803,10 +802,9 @@ export function initUsers() {
       `/users/${encodeURIComponent(user.username)}/status`,
       'PATCH',
       { enabled: nextEnabled },
-      `用户 ${user.username} 已${nextEnabled ? '启用' : '停用'}`,
+      `用户${user.username}已${nextEnabled ? '启用' : '停用'}`,
       {
-        btn: $('#d-toggle-btn'),
-        loadingText: nextEnabled ? '启用中…' : '停用中…'
+        btn: $('#d-toggle-btn')
       }
     );
     if (res) {
@@ -818,7 +816,8 @@ export function initUsers() {
   $('#d-reset-btn').addEventListener('click', () => {
     const user = state.users.find(u => u.username === state.drawerUser);
     if (!user || user.is_admin) return;
-    $('#reset-copy').textContent = `确认重置 ${user.username} 的订阅地址与节点密码吗？重置后旧订阅链接和旧密码将立即失效，已连接设备会马上断网。`;
+    $('#reset-dialog-title').textContent = `重置${user.username}的订阅与密码？`;
+    $('#reset-copy').textContent = '旧链接和密码立即失效，已连接设备会断网。';
     resetDialog.showModal();
   });
 
@@ -832,7 +831,6 @@ export function initUsers() {
       '',
       {
         btn: $('#reset-confirm'),
-        loadingText: '重置中…',
         overlayContainer: resetDialog,
         loadingTitle: '正在重置凭据…',
         loadingSub: '正在轮换订阅令牌与节点密码',
@@ -841,18 +839,18 @@ export function initUsers() {
           await smoothCloseDialog(resetDialog);
           openLinksResultDialog(
             '新订阅已生成',
-            `已重置 ${username} 的凭据，旧链接与密码立即失效。`,
+            `旧链接与密码已失效，复制需要的链接发送给${username}。`,
             res
           );
           if (state.resetResultUrl) {
             const copied = await copyText(
               state.resetResultUrl,
-              `${username} 的主订阅已自动复制`,
+              `${username}的主订阅已自动复制`,
               { silentFail: true }
             );
-            if (!copied) toast(`${username} 凭据已重置，请点击复制`);
+            if (!copied) toast(`${username}凭据已重置，请复制新链接`);
           } else {
-            toast(`${username} 的订阅与密码已重置`);
+            toast(`${username}的订阅与密码已重置`);
           }
         }
       }
@@ -877,12 +875,11 @@ export function initUsers() {
       `/users/${encodeURIComponent(username)}`,
       'DELETE',
       undefined,
-      `用户 ${username} 已删除`,
+      `用户${username}已删除`,
       {
         btn: $('#delete-confirm'),
-        loadingText: '删除中…',
         overlayContainer: deleteDialog,
-        loadingTitle: `正在删除 ${username}…`,
+        loadingTitle: `正在删除${username}…`,
         loadingSub: '正在清理数据库记录并回收端口',
         successTitle: '用户已删除',
         onSuccess: async () => {
@@ -928,23 +925,23 @@ export function initUsers() {
     const username = $('#c-username').value.trim();
     const allowedModes = readModeChecks($('#c-modes'));
     if (!allowedModes.length) {
-      toast('至少保留 1 种启用订阅模式', true);
+      toast('至少保留1个订阅链接', true);
       return;
     }
     const expiresAt = $('#c-exp').value.trim();
     if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
-      toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
+      toast('到期日期格式不正确，请输入4位年份（YYYY-MM-DD）', true);
       return;
     }
     const quotaGb = Number($('#c-quota').value);
     if (!Number.isFinite(quotaGb) || quotaGb < 0) {
-      toast('流量限额必须为不小于 0 的数字', true);
+      toast('流量限额必须为不小于0的数字', true);
       return;
     }
     const downMbps = parseMbpsInput($('#c-down-mbps').value);
     const upMbps = parseMbpsInput($('#c-up-mbps').value);
     if (downMbps === null || upMbps === null) {
-      toast('网速上限请填写 0–100000 之间的整数（0 表示不限速）', true);
+      toast('网速上限请填写0–100000之间的整数（0表示不限速）', true);
       return;
     }
     const payload = {
@@ -966,27 +963,26 @@ export function initUsers() {
       '',
       {
         btn: $('#c-submit'),
-        loadingText: '创建中…',
         overlayContainer: createDialog,
-        loadingTitle: `正在创建 ${username}…`,
+        loadingTitle: `正在创建${username}…`,
         loadingSub: '分配端口与订阅链接',
         successTitle: '已创建',
         onSuccess: async res => {
           await smoothCloseDialog(createDialog);
           openLinksResultDialog(
             '用户已创建',
-            `已为 ${username} 生成订阅链接，请发送已启用项。`,
+            `已为${username}生成订阅链接。`,
             res
           );
           if (state.resetResultUrl) {
             const copied = await copyText(
               state.resetResultUrl,
-              `${username} 的主订阅已自动复制`,
+              `${username}的主订阅已自动复制`,
               { silentFail: true }
             );
-            if (!copied) toast(`用户 ${username} 已创建，请复制订阅链接`);
+            if (!copied) toast(`用户${username}已创建，请复制订阅链接`);
           } else {
-            toast(`用户 ${username} 已创建`);
+            toast(`用户${username}已创建`);
           }
         }
       }

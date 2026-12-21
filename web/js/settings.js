@@ -40,9 +40,9 @@ function syncQosVisuals() {
   $('#qos-seg-admin').style.width = `${(a / sum * 100).toFixed(1)}%`;
   $('#qos-seg-vip').style.width = `${(v / sum * 100).toFixed(1)}%`;
   $('#qos-seg-std').style.width = `${(s / sum * 100).toFixed(1)}%`;
-  $('#qos-lbl-admin').textContent = `管理员 ${a}% (prio 0)`;
-  $('#qos-lbl-vip').textContent = `高级 ${v}% (prio 1)`;
-  $('#qos-lbl-std').textContent = `普通 ${s}% (prio 2)`;
+  $('#qos-lbl-admin').textContent = `管理员${a}%`;
+  $('#qos-lbl-vip').textContent = `高级${v}%`;
+  $('#qos-lbl-std').textContent = `普通${s}%`;
 }
 
 function normalizeHhmmInput(raw) {
@@ -102,7 +102,7 @@ function syncNightFreeVisuals() {
     }
   }
   if (helpEl) {
-    helpEl.textContent = `防计费安全缓冲：客户端每60秒自动同步，服务端实际于${effStart}开启直连、${effEnd}提前3分钟切回纯IPv6免流，防止${rawEnd}计费恢复后偷跑校园网流量。首次升级后请让已导入旧订阅的客户端点一次「刷新订阅」（此后每天到点自动切换）；切回时Clash不会主动断开已建立的持续连接，请勿跨${rawEnd}挂单连接直连大文件下载。`;
+    helpEl.textContent = `实际生效为${effStart}–${effEnd}（提前3分钟切回免流）。切回时已建立的下载连接不会断开。`;
   }
 }
 
@@ -313,7 +313,7 @@ export function initSettings() {
       return;
     }
     if (!Number.isInteger(resetDay) || resetDay < 1 || resetDay > 31) {
-      toast('账单重置日必须为 1–31 之间的整数', true);
+      toast('账单重置日必须为1–31之间的整数', true);
       return;
     }
     const res = await mutate(
@@ -326,8 +326,7 @@ export function initSettings() {
       },
       '账单与配额设置已保存',
       {
-        btn: $('#settings-submit'),
-        loadingText: '保存中…'
+        btn: $('#settings-submit')
       }
     );
     if (res) state.settingsDirty = false;
@@ -365,7 +364,7 @@ export function initSettings() {
     const raw = $('#set-qos-mbps').value.trim();
     const qosMbps = /^\d+$/.test(raw) ? Number(raw) : NaN;
     if (!Number.isInteger(qosMbps) || qosMbps < 10 || qosMbps > 10000) {
-      toast('服务器出站总带宽基准必须为 10–10000 之间的整数（Mbps）', true);
+      toast('服务器出站总带宽基准必须为10–10000之间的整数（Mbps）', true);
       return;
     }
     const res = await mutate(
@@ -376,10 +375,9 @@ export function initSettings() {
         qos_total_mbps: qosMbps,
         qos_profile: state.qosProfile
       },
-      'QoS 流量分级设置已保存',
+      'QoS流量分级设置已保存',
       {
-        btn: $('#qos-submit'),
-        loadingText: '保存中…'
+        btn: $('#qos-submit')
       }
     );
     if (res) state.qosDirty = false;
@@ -431,11 +429,10 @@ export function initSettings() {
         night_free_end: endVal
       },
       state.nightFreeEnabled
-        ? `夜间免费直连已开启（实际生效窗口 ${preview.effStart}–${preview.effEnd}）`
+        ? `夜间免费直连已开启（实际生效窗口${preview.effStart}–${preview.effEnd}）`
         : '夜间免费直连设置已保存（当前关闭）',
       {
-        btn: $('#night-submit'),
-        loadingText: '保存中…'
+        btn: $('#night-submit')
       }
     );
     if (res) {

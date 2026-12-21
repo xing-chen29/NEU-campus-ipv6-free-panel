@@ -906,8 +906,8 @@ export function initRules() {
     importBtn.addEventListener('click', () => {
       const fallbackGid = state.drActiveCat === 'users' ? 'custom' : state.drActiveCat;
       const info = getPresetInfo(fallbackGid);
-      $('#imp-title').textContent = '导入直连规则（支持跨分组）';
-      $('#imp-desc').textContent = `支持一次导入全部 6 个分组，自动提取根域名去重；省略分组列时默认归入「${info.title}」。`;
+      $('#imp-title').textContent = '导入直连规则';
+      $('#imp-desc').textContent = `支持一次导入全部6个分组，自动提取根域名去重；省略分组列时默认归入「${info.title}」。`;
       $('#imp-overwrite').checked = false;
       importDialog.showModal();
     });
@@ -989,7 +989,7 @@ export function initRules() {
               }
             });
           } catch (_) {
-            toast('JSON 文件解析失败', true);
+            toast('JSON文件解析失败', true);
             input.value = '';
             return;
           }
@@ -1132,7 +1132,7 @@ export function initRules() {
       a.download = 'direct-rules-all.csv';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(`已导出全部 6 个分组共 ${items.length} 条规则（CSV）`);
+      toast(`已导出全部6个分组共${items.length}条规则（CSV）`);
     });
   }
 
@@ -1154,7 +1154,7 @@ export function initRules() {
       a.download = 'direct-rules-backup.json';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(`已导出全部 6 个分组共 ${items.length} 条规则（JSON）`);
+      toast(`已导出全部6个分组共${items.length}条规则（JSON）`);
     });
   }
 }

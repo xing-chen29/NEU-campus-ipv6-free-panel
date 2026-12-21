@@ -274,7 +274,6 @@ export async function mutate(path, method, body, successMsg, opts = {}) {
   const prevText = btn ? btn.textContent : '';
   if (btn) {
     btn.disabled = true;
-    if (opts.loadingText) btn.textContent = opts.loadingText;
   }
   const overlay = opts.overlayContainer
     ? showAsyncOverlay(opts.overlayContainer, opts.loadingTitle || opts.loadingText || '处理中…', opts.loadingSub || '')

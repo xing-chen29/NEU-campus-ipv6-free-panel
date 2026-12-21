@@ -74,7 +74,7 @@
         <article class="ov-card" aria-label="服务器月流量配额">
           <div class="v-label">
             <span id="server-quota-title" style="font-weight:600;color:var(--text)">服务器月流量配额</span>
-            <button class="btn link-btn" type="button" id="goto-settings-btn" title="点击前往账单与设置">剩余 — 天重置</button>
+            <button class="btn link-btn" type="button" id="goto-settings-btn" title="前往账单与设置">剩余—天重置</button>
           </div>
           <div class="quota-body">
             <div class="donut-wrap">
@@ -172,13 +172,13 @@
       <div class="rules-head">
         <div>
           <h2 style="margin:0;font-size:18px">论文库与校园网直连规则</h2>
-          <div class="v-sub" style="margin-top:3px">规则直接内联进用户订阅配置 · 客户端自动或手动更新订阅时同步生效，零额外轮询开销</div>
+          <div class="v-sub" style="margin-top:3px">修改后，客户端更新订阅时生效</div>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <input type="file" id="dr-file-input" accept=".yaml,.yml,.csv,.json" aria-label="选择要导入的规则文件" hidden>
           <button class="btn sm" type="button" id="dr-import-btn">导入规则</button>
-          <button class="btn sm" type="button" id="dr-export-csv-btn">导出 CSV</button>
-          <button class="btn sm" type="button" id="dr-export-json-btn">导出 JSON</button>
+          <button class="btn sm" type="button" id="dr-export-csv-btn">导出CSV</button>
+          <button class="btn sm" type="button" id="dr-export-json-btn">导出JSON</button>
         </div>
       </div>
 
@@ -212,13 +212,13 @@
           <div class="field">
             <label for="set-reset-day">每月账单重置日（1–31，北京时间 UTC+8）</label>
             <input class="input" id="set-reset-day" type="number" min="1" max="31" step="1" value="1" inputmode="numeric" required>
-            <div class="help">遇 2 月或小月自动按当月最后一天处理；修改账单日不会清零当前周期已用流量，新重置日从下个周期生效。</div>
+            <div class="help">遇2月或小月自动按当月最后一天处理；修改账单日不会清零当前周期已用流量，新重置日从下个周期生效。</div>
           </div>
 
           <div class="switch-row">
             <div>
               <div style="font-size:13px;font-weight:600">超额自动停用普通用户</div>
-              <div class="v-sub">每 30 秒检查一次；开启后普通用户超额自动停用，下个账单日自动恢复（管理员不受影响）</div>
+              <div class="v-sub">每30秒检查一次；开启后普通用户超额自动停用，下个账单日自动恢复（管理员不受影响）</div>
             </div>
             <button class="switch" type="button" id="set-auto-disable" role="switch" aria-checked="false" aria-label="超额自动停用普通用户"></button>
           </div>
@@ -265,7 +265,7 @@
             </div>
           </div>
 
-          <div class="help" id="night-free-help">防计费安全缓冲：客户端每60秒自动同步，服务端实际于00:01开启直连、04:57提前3分钟切回纯IPv6免流，防止05:00计费恢复后偷跑校园网流量。首次升级后请让已导入旧订阅的客户端点一次「刷新订阅」（此后每天到点自动切换）；切回时Clash不会主动断开已建立的持续连接，请勿跨05:00挂单连接直连大文件下载。</div>
+          <div class="help" id="night-free-help">实际生效为00:01–04:57（提前3分钟切回免流）。切回时已建立的下载连接不会断开。</div>
 
           <div class="settings-foot">
             <button class="btn primary" type="submit" id="night-submit">保存夜间直连设置</button>
@@ -278,7 +278,7 @@
               <h2>QoS 流量分级保障</h2>
               <span class="badge" id="qos-tc-badge">检测中</span>
             </div>
-            <div class="v-sub">基于 Linux HTB + prio + fq_codel，对 Hysteria2 与 TUIC 双协议统一调度</div>
+            <div class="v-sub">拥堵时对Hysteria2与TUIC双协议统一按优先级调度</div>
           </div>
 
           <div class="switch-row">
@@ -317,15 +317,15 @@
               <div class="qos-seg std" id="qos-seg-std" style="width:20%"></div>
             </div>
             <div class="qos-legend">
-              <span><i class="qos-dot admin"></i><span id="qos-lbl-admin">管理员 45% (prio 0)</span></span>
-              <span><i class="qos-dot vip"></i><span id="qos-lbl-vip">高级 35% (prio 1)</span></span>
-              <span><i class="qos-dot std"></i><span id="qos-lbl-std">普通 20% (prio 2)</span></span>
+              <span><i class="qos-dot admin"></i><span id="qos-lbl-admin">管理员45%</span></span>
+              <span><i class="qos-dot vip"></i><span id="qos-lbl-vip">高级35%</span></span>
+              <span><i class="qos-dot std"></i><span id="qos-lbl-std">普通20%</span></span>
             </div>
             <div class="help">未单独限速的所有用户（管理员 / 高级 / 普通）在空闲时段均可无限制跑满总带宽；晚高峰并发时按 管理员 &gt; 高级 &gt; 普通 严格优先发包；单独设置了个人网速上限的用户全天候不超过该上限。</div>
           </div>
 
           <div class="settings-foot">
-            <button class="btn primary" type="submit" id="qos-submit">保存 QoS 设置</button>
+            <button class="btn primary" type="submit" id="qos-submit">保存QoS设置</button>
           </div>
         </form>
       </div>
@@ -345,7 +345,7 @@
 
       <div class="dialog-scroll">
         <div class="admin-notice" id="d-admin-notice" style="display:none">
-          👑 管理员不受网速上限、IP分配、配额与到期限制，享有最高优先级（prio 0）。
+          👑 管理员不受网速上限、IP分配、配额与到期限制，享有最高优先级。
         </div>
 
         <div class="modal-grid" id="d-grid">
@@ -383,7 +383,7 @@
               <div class="field" id="d-quota-field">
                 <label for="d-quota">流量限额（GB）</label>
                 <input class="input" id="d-quota" type="number" min="0" step="0.1" inputmode="decimal" required>
-                <div class="help">0为不限量；调高后自动恢复超额停用。</div>
+                <div class="help">0表示不限量；调高后自动恢复超额停用。</div>
               </div>
 
               <div class="field" id="d-exp-field">
@@ -428,7 +428,7 @@
                   <button class="preset-chip" type="button" data-down="200" data-up="100">200M / 100M</button>
                   <button class="preset-chip" type="button" data-down="500" data-up="200">500M / 200M</button>
                 </div>
-                <div class="help" id="d-speed-help">Hysteria2原生限速，TUIC下载由Linux tc限速。</div>
+                <div class="help" id="d-speed-help">Hysteria2和TUIC下载均按上限限速。</div>
               </div>
 
               <div class="field" id="d-ip-field">
@@ -568,7 +568,7 @@
   <!-- Reset Credentials Confirmation Dialog -->
   <dialog id="reset-dialog">
     <div class="dialog-body">
-      <h2 class="dialog-title">重置订阅与密码</h2>
+      <h2 class="dialog-title" id="reset-dialog-title">重置订阅与密码</h2>
       <p class="dialog-copy" id="reset-copy"></p>
       <div class="dialog-actions">
         <button class="btn" type="button" data-close="reset-dialog">取消</button>
@@ -581,7 +581,7 @@
   <dialog id="reset-result-dialog" style="width:min(540px, calc(100% - 28px))">
     <div class="dialog-body">
       <h2 class="dialog-title" id="reset-result-title">新订阅已生成</h2>
-      <p class="dialog-copy" id="reset-result-copy">旧订阅地址与节点密码已失效，请发送下方已启用链接。</p>
+      <p class="dialog-copy" id="reset-result-copy">旧链接与密码已失效，复制需要的链接发送给用户。</p>
       <div class="sub-link-list" id="reset-result-links"></div>
       <div class="dialog-actions">
         <button class="btn" type="button" data-close="reset-result-dialog">关闭</button>
@@ -606,21 +606,21 @@
   <dialog id="import-dialog" style="width:min(480px, calc(100% - 28px))">
     <div class="dialog-body">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-        <h2 class="dialog-title" id="imp-title">导入直连规则（支持跨分组）</h2>
+        <h2 class="dialog-title" id="imp-title">导入直连规则</h2>
         <button class="btn sm" type="button" data-close="import-dialog">关闭</button>
       </div>
-      <p class="dialog-copy" id="imp-desc">支持一次导入全部 6 个分组，自动提取根域名去重；分组名可填中文或英文 ID，省略分组时默认归入当前分组。</p>
+      <p class="dialog-copy" id="imp-desc">支持一次导入全部6个分组，自动提取根域名去重；分组名可填中文或英文ID，省略分组时默认归入当前分组。</p>
       <div style="display:grid;gap:8px">
         <div class="imp-box">
           <strong>.csv（推荐 · 跨分组全量格式）</strong>
           <div class="site-domain" style="margin-top:3px">group,domain,label,enabled<br>中文论文库,https://www.cnki.net,中国知网,1<br>custom,lib.neu.edu.cn,东北大学图书馆,1</div>
         </div>
         <div class="imp-box">
-          <strong>.json（本控制台「导出 JSON」全量备份）</strong>
-          <div class="site-domain" style="margin-top:3px">包含 6 个分组的预设开关状态与全部新增规则，可直接一键回导</div>
+          <strong>.json（本控制台「导出JSON」全量备份）</strong>
+          <div class="site-domain" style="margin-top:3px">包含6个分组的预设开关状态与全部新增规则，可直接导入恢复</div>
         </div>
         <div class="imp-box">
-          <strong>.yaml / .yml（Clash 规则文件，归入当前分组）</strong>
+          <strong>.yaml / .yml（Clash规则文件，归入当前分组）</strong>
           <div class="site-domain" style="margin-top:3px">- DOMAIN-SUFFIX,cnki.net<br>- DOMAIN,ieeexplore.ieee.org</div>
         </div>
       </div>
@@ -629,7 +629,7 @@
         <span><strong>覆盖现有新增规则（整机还原）</strong><span class="v-sub" style="display:block;font-size:11px">不勾选则增量合并并更新同域名条目；勾选将清空原有新增规则并按文件还原</span></span>
       </label>
       <div class="dialog-actions" style="justify-content:space-between">
-        <button class="btn sm" type="button" id="imp-csv-tpl-btn">下载 CSV 模板</button>
+        <button class="btn sm" type="button" id="imp-csv-tpl-btn">下载CSV模板</button>
         <button class="btn primary sm" type="button" id="imp-pick-file-btn">选择文件导入</button>
       </div>
     </div>
