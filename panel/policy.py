@@ -230,6 +230,44 @@ def parse_sub_mode(value: object) -> str:
     return value
 
 
+def parse_allowed_modes(value: object) -> list[str]:
+    items: list[str]
+    if isinstance(value, str):
+        raw = value.strip().lower()
+        if raw in {"both", "all", "campus+normal", "normal+campus"}:
+            return ["campus", "normal"]
+        items = [part.strip() for part in raw.replace("+", ",").split(",") if part.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        items = [str(part).strip().lower() for part in value if str(part).strip()]
+    else:
+        raise ManagerError("启用模式只能是 campus、normal 或 both。")
+    result: list[str] = []
+    for item in items:
+        if item not in rt.VALID_SUB_MODES:
+            raise ManagerError("启用模式只能包含 campus 或 normal。")
+        if item not in result:
+            result.append(item)
+    if not result:
+        raise ManagerError("至少需要启用一种订阅模式（campus 或 normal）。")
+    return [mode for mode in rt.VALID_SUB_MODES if mode in result]
+
+
+def format_allowed_modes(modes: list[str]) -> str:
+    return ",".join(mode for mode in rt.VALID_SUB_MODES if mode in modes)
+
+
+def user_allowed_modes(row: sqlite3.Row) -> list[str]:
+    keys = row.keys()
+    if "allowed_modes" in keys and row["allowed_modes"]:
+        try:
+            return parse_allowed_modes(row["allowed_modes"])
+        except ManagerError:
+            pass
+    if "sub_mode" in keys and row["sub_mode"] in rt.VALID_SUB_MODES:
+        return [str(row["sub_mode"])]
+    return ["campus"]
+
+
 def parse_priority(value: object, *, is_admin: bool = False) -> str:
     if is_admin:
         if value is None or value == "" or value == "admin":
@@ -798,6 +836,6 @@ def maybe_recover_user(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     conn.commit()
     return True
 
-__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
+__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
 
 _runtime.register_module('policy', sys.modules[__name__], __all__)

@@ -84,7 +84,15 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     if is_admin and not note:
         note = "管理员"
     expires_at = "" if is_admin else rt.parse_expires_at(getattr(args, "expires_at", ""))
-    sub_mode = rt.parse_sub_mode(getattr(args, "sub_mode", "campus"))
+    raw_allowed = getattr(args, "allowed_modes", None)
+    if raw_allowed is not None:
+        allowed_modes = rt.parse_allowed_modes(raw_allowed)
+        req_sub = getattr(args, "sub_mode", None)
+        sub_mode = req_sub if req_sub in allowed_modes else allowed_modes[0]
+    else:
+        sub_mode = rt.parse_sub_mode(getattr(args, "sub_mode", "campus"))
+        allowed_modes = [sub_mode]
+    allowed_modes_str = rt.format_allowed_modes(allowed_modes)
     if is_admin:
         priority = "admin"
         assigned_ips: list[str] = []
@@ -105,8 +113,8 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         conn.execute(
             """INSERT INTO users
                (username,is_admin,token,password,port,quota_bytes,enabled,disabled_reason,
-                note,expires_at,sub_mode,assigned_ips,down_mbps,up_mbps,priority,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                note,expires_at,sub_mode,allowed_modes,assigned_ips,down_mbps,up_mbps,priority,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 args.username,
                 is_admin,
@@ -119,6 +127,7 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
                 note,
                 expires_at,
                 sub_mode,
+                allowed_modes_str,
                 json.dumps(assigned_ips, separators=(",", ":")),
                 down_mbps,
                 up_mbps,
@@ -139,7 +148,12 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         print(f"TUIC UUID：{rt.tuic_uuid(row)}")
     print(f"协议密码：{row['password']}")
     print(f"额度：{'不限量' if row['quota_bytes'] == 0 else rt.fmt_gb(row['quota_bytes'])}")
-    print(f"订阅：{rt.user_link(row)}")
+    allowed = rt.user_allowed_modes(row)
+    links = rt.user_links(row)
+    print(f"启用模式：{' + '.join('校园免流' if m == 'campus' else '科学上网' for m in allowed)}")
+    print(f"校园免流订阅（{'已启用' if 'campus' in allowed else '未启用'}）：{links['campus']}")
+    print(f"科学上网订阅（{'已启用' if 'normal' in allowed else '未启用'}）：{links['normal']}")
+    print(f"旧版免流链接（{'桥接校园免流' if 'campus' in allowed else '未启用·需开校园免流'}）：{links['legacy']}")
     if row["is_admin"]:
         print(f"管理网页（30天免密固定地址）：{rt.admin_page_link(row)}")
         print(f"首次一次性登录链接（5分钟有效）：{rt.admin_login_link(conn)}")
@@ -166,9 +180,13 @@ def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
         print(f"     协议密码：{row['password']}")
         if row["tuic_port"] and rt.find_base_tuic_config() is not None:
             print(f"     TUIC UUID：{rt.tuic_uuid(row)}")
+        allowed = rt.user_allowed_modes(row)
+        links = rt.user_links(row)
+        print(f"     启用模式：{' + '.join('校园免流' if m == 'campus' else '科学上网' for m in allowed)}")
         print(f"     订阅：{rt.user_link(row)}")
-        print(f"     校园免流订阅：{rt.user_link(row, 'campus')}")
-        print(f"     科学上网订阅：{rt.user_link(row, 'normal')}")
+        print(f"     校园免流订阅（{'已启用' if 'campus' in allowed else '未启用'}）：{links['campus']}")
+        print(f"     科学上网订阅（{'已启用' if 'normal' in allowed else '未启用'}）：{links['normal']}")
+        print(f"     旧版免流链接（{'桥接校园免流' if 'campus' in allowed else '未启用·需开校园免流'}）：{links['legacy']}")
         if row["is_admin"]:
             print(f"     管理网页（30天免密固定地址）：{rt.admin_page_link(row)}")
             print("     获取一次性登录链接：sb-user login-url")
@@ -215,6 +233,20 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
     rt.print_user(row, include_secret=True)
+
+
+def cmd_mode(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
+    row = rt.get_user(conn, args.username)
+    allowed = rt.parse_allowed_modes(args.modes)
+    primary = allowed[0]
+    conn.execute(
+        "UPDATE users SET allowed_modes=?, sub_mode=?, updated_at=? WHERE id=?",
+        (rt.format_allowed_modes(allowed), primary, rt.now_iso(), row["id"]),
+    )
+    conn.commit()
+    rt.render_subscriptions(conn)
+    updated = rt.get_user(conn, args.username)
+    rt.print_user(updated, include_secret=True)
 
 
 def cmd_quota(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
@@ -342,11 +374,15 @@ def build_parser() -> argparse.ArgumentParser:
     add = sub.add_parser("add", help="创建用户；第一个用户自动成为管理员")
     add.add_argument("username")
     add.add_argument("quota_gb", help="流量额度，单位 GB；0 表示不限量")
+    add.add_argument("--modes", default="campus", help="启用的订阅模式：campus、normal 或 both（默认 campus）")
     list_p = sub.add_parser("list", help="列出全部用户和总流量")
     list_p.add_argument("--json", action="store_true", help="输出JSON格式")
     show = sub.add_parser("show", help="查看用户、密码和订阅 URL")
     show.add_argument("username")
     show.add_argument("--json", action="store_true", help="输出JSON格式")
+    mode_p = sub.add_parser("mode", help="设置用户启用的订阅模式/链接（campus、normal 或 both）")
+    mode_p.add_argument("username")
+    mode_p.add_argument("modes", help="campus、normal、both 或 campus,normal")
     quota = sub.add_parser("quota", help="修改用户流量额度")
     quota.add_argument("username")
     quota.add_argument("quota_gb")
@@ -390,9 +426,10 @@ def main() -> int:
             with rt.connect() as conn:
                 handlers = {
                     "init": rt.cmd_init,
-                    "add": rt.cmd_add,
+                    "add": lambda c, a: rt.cmd_add(c, argparse.Namespace(username=a.username, quota_gb=a.quota_gb, allowed_modes=a.modes)),
                     "list": rt.cmd_list,
                     "show": rt.cmd_show,
+                    "mode": rt.cmd_mode,
                     "quota": rt.cmd_quota,
                     "reset": rt.cmd_reset,
                     "enable": lambda c, a: rt.cmd_toggle(c, a, True),
@@ -414,6 +451,6 @@ def main() -> int:
         print(f"错误：{exc}", file=sys.stderr)
         return 1
 
-__all__ = ['cmd_login_url', 'cmd_init', 'cmd_add', 'print_user', 'cmd_list', 'cmd_show', 'cmd_quota', 'cmd_reset', 'cmd_toggle', 'cmd_delete', 'cmd_rotate', 'cmd_collect', 'cmd_render', 'cmd_cleanup', 'cmd_health', 'cmd_backup', 'build_parser', 'main']
+__all__ = ['cmd_login_url', 'cmd_init', 'cmd_add', 'cmd_mode', 'print_user', 'cmd_list', 'cmd_show', 'cmd_quota', 'cmd_reset', 'cmd_toggle', 'cmd_delete', 'cmd_rotate', 'cmd_collect', 'cmd_render', 'cmd_cleanup', 'cmd_health', 'cmd_backup', 'build_parser', 'main']
 
 _runtime.register_module('cli', sys.modules[__name__], __all__)

@@ -251,6 +251,17 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             with rt.process_lock():
                 with contextlib.closing(rt.connect()) as conn:
                     row = self._authenticate_subscription(conn, token)
+                    if resource in {"campus", "normal", "clash-campus-free"}:
+                        allowed = rt.user_allowed_modes(row)
+                        required_mode = "campus" if resource in {"campus", "clash-campus-free"} else "normal"
+                        if required_mode not in allowed:
+                            if resource == "clash-campus-free":
+                                raise WebRequestError(
+                                    403,
+                                    "旧版免流链接需启用「校园免流」后生效；该账号当前未启用校园免流，请改用 /normal 链接。",
+                                )
+                            mode_label = "校园免流" if required_mode == "campus" else "科学上网"
+                            raise WebRequestError(403, f"该账号未启用「{mode_label}」链接，请在控制台勾选启用。")
                     rt.collect_usage(conn, render=True, enforce_policy=False)
                     row = conn.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
                     everyone = rt.all_users(conn)
@@ -265,7 +276,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         "Profile-Update-Interval": "1",
                     }
                     if resource in {"campus", "normal", "clash-campus-free"}:
-                        mode_override = resource if resource in {"campus", "normal"} else None
+                        mode_override = "campus" if resource in {"campus", "clash-campus-free"} else "normal"
                         headers["Content-Disposition"] = rt.subscription_content_disposition(
                             row, sub_mode_override=mode_override
                         )
@@ -433,7 +444,17 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                 raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
             note = rt.parse_note(data.get("note", "")) if "note" in data else ""
             expires_at = rt.parse_expires_at(data.get("expires_at", "")) if "expires_at" in data else ""
-            sub_mode = rt.parse_sub_mode(data.get("sub_mode", "campus")) if "sub_mode" in data else "campus"
+            if "allowed_modes" in data:
+                allowed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
+                raw_sub_mode = data.get("sub_mode")
+                sub_mode = (
+                    rt.parse_sub_mode(raw_sub_mode)
+                    if isinstance(raw_sub_mode, str) and raw_sub_mode in allowed_modes
+                    else allowed_modes[0]
+                )
+            else:
+                sub_mode = rt.parse_sub_mode(data.get("sub_mode", "campus")) if "sub_mode" in data else "campus"
+                allowed_modes = [sub_mode]
             priority = rt.parse_priority(data.get("priority", "standard"), is_admin=False) if "priority" in data else "standard"
             assigned_ips = (
                 rt.parse_assigned_ips(data.get("assigned_ips", []), validate_available=True)
@@ -454,13 +475,26 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         note=note,
                         expires_at=expires_at,
                         sub_mode=sub_mode,
+                        allowed_modes=allowed_modes,
                         priority=priority,
                         assigned_ips=assigned_ips,
                         down_mbps=down_mbps,
                         up_mbps=up_mbps,
                     ),
                 )
-            self._send_json(201, {"ok": True})
+                created = rt.get_user(conn, username)
+                links = rt.user_links(created)
+                created_payload = {
+                    "ok": True,
+                    "username": username,
+                    "sub_mode": created["sub_mode"],
+                    "allowed_modes": rt.user_allowed_modes(created),
+                    "subscription": rt.user_link(created),
+                    "subscription_campus": links["campus"],
+                    "subscription_normal": links["normal"],
+                    "subscription_legacy": links["legacy"],
+                }
+            self._send_json(201, created_payload)
             return
 
         if resource == "api/server-quota" and self.command == "PATCH":
@@ -580,8 +614,18 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                 conn.commit()
                 rt.apply_runtime(conn)
                 updated_row = rt.get_user(conn, username)
-                subscription = rt.user_link(updated_row)
-            self._send_json(200, {"ok": True, "username": username, "subscription": subscription})
+                links = rt.user_links(updated_row)
+                reset_payload = {
+                    "ok": True,
+                    "username": username,
+                    "sub_mode": updated_row["sub_mode"],
+                    "allowed_modes": rt.user_allowed_modes(updated_row),
+                    "subscription": rt.user_link(updated_row),
+                    "subscription_campus": links["campus"],
+                    "subscription_normal": links["normal"],
+                    "subscription_legacy": links["legacy"],
+                }
+            self._send_json(200, reset_payload)
             return
 
         match = re.fullmatch(r"api/users/([^/]+)/direct-rules", resource)
@@ -626,8 +670,19 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     if row["is_admin"]:
                         if "note" in data:
                             updates["note"] = rt.parse_note(data.get("note"))
-                        if "sub_mode" in data:
-                            updates["sub_mode"] = rt.parse_sub_mode(data.get("sub_mode"))
+                        if "allowed_modes" in data:
+                            parsed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
+                            updates["allowed_modes"] = rt.format_allowed_modes(parsed_modes)
+                            req_mode = data.get("sub_mode")
+                            updates["sub_mode"] = (
+                                rt.parse_sub_mode(req_mode)
+                                if isinstance(req_mode, str) and req_mode in parsed_modes
+                                else parsed_modes[0]
+                            )
+                        elif "sub_mode" in data:
+                            parsed_mode = rt.parse_sub_mode(data.get("sub_mode"))
+                            updates["sub_mode"] = parsed_mode
+                            updates["allowed_modes"] = parsed_mode
                         if "quota_gb" in data:
                             quota_gb = data.get("quota_gb")
                             if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
@@ -671,8 +726,19 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                             updates["note"] = rt.parse_note(data.get("note"))
                         if "expires_at" in data:
                             updates["expires_at"] = rt.parse_expires_at(data.get("expires_at"))
-                        if "sub_mode" in data:
-                            updates["sub_mode"] = rt.parse_sub_mode(data.get("sub_mode"))
+                        if "allowed_modes" in data:
+                            parsed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
+                            updates["allowed_modes"] = rt.format_allowed_modes(parsed_modes)
+                            req_mode = data.get("sub_mode")
+                            updates["sub_mode"] = (
+                                rt.parse_sub_mode(req_mode)
+                                if isinstance(req_mode, str) and req_mode in parsed_modes
+                                else parsed_modes[0]
+                            )
+                        elif "sub_mode" in data:
+                            parsed_mode = rt.parse_sub_mode(data.get("sub_mode"))
+                            updates["sub_mode"] = parsed_mode
+                            updates["allowed_modes"] = parsed_mode
                         if "priority" in data:
                             updates["priority"] = rt.parse_priority(data.get("priority"), is_admin=False)
                         if "assigned_ips" in data:
@@ -700,7 +766,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     needs_runtime = any(k in updates for k in ("assigned_ips", "down_mbps", "up_mbps", "priority"))
                     if recovered or policy_changed or needs_runtime:
                         rt.apply_runtime(conn, removed_ports=removed_ports or None)
-                    elif any(k in updates for k in ("quota_bytes", "expires_at", "sub_mode")):
+                    elif any(k in updates for k in ("quota_bytes", "expires_at", "sub_mode", "allowed_modes")):
                         rt.render_subscriptions(conn)
             self._send_json(200, {"ok": True})
             return

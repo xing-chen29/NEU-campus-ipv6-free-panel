@@ -959,7 +959,8 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
             conn, row, everyone, monthly_quota, direct_rules_cfg, template, base_url, "normal"
         )
         sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
-        legacy_cfg = normal_cfg if sub_mode == "normal" else campus_cfg
+        # Legacy /clash-campus-free is unified to bridge to campus rules.
+        legacy_cfg = campus_cfg
         proxy_lines = rt.user_proxy_lines(row, everyone)
         for node_hook in EXTERNAL_NODE_HOOKS:
             proxy_lines.extend(node_hook(conn, row, sub_mode))

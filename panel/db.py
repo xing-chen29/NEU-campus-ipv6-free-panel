@@ -164,6 +164,7 @@ def connect() -> sqlite3.Connection:
             note TEXT NOT NULL DEFAULT '',
             expires_at TEXT NOT NULL DEFAULT '',
             sub_mode TEXT NOT NULL DEFAULT 'campus' CHECK (sub_mode IN ('campus', 'normal')),
+            allowed_modes TEXT NOT NULL DEFAULT 'campus',
             direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom","direct_ips","cn_ipv6"]',
             assigned_ips TEXT NOT NULL DEFAULT '[]',
             down_mbps INTEGER NOT NULL DEFAULT 0 CHECK (down_mbps >= 0),
@@ -216,6 +217,14 @@ def connect() -> sqlite3.Connection:
         conn.execute(
             "ALTER TABLE users ADD COLUMN sub_mode TEXT NOT NULL DEFAULT 'campus' "
             "CHECK (sub_mode IN ('campus', 'normal'))"
+        )
+    if "allowed_modes" not in columns:
+        conn.execute(
+            "ALTER TABLE users ADD COLUMN allowed_modes TEXT NOT NULL DEFAULT 'campus'"
+        )
+        conn.execute(
+            "UPDATE users SET allowed_modes = CASE "
+            "WHEN sub_mode IN ('campus', 'normal') THEN sub_mode ELSE 'campus' END"
         )
     if "direct_rule_groups" not in columns:
         conn.execute(

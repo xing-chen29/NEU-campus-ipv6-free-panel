@@ -185,7 +185,7 @@ rules:
         self.assertIn("账单与设置", index_html)
         self.assertIn("重置订阅与密码", index_html)
         self.assertNotIn('type="date"', web_all)
-        self.assertEqual(index_html.count('placeholder="永不过期，点击选择日期"'), 2)
+        self.assertEqual(index_html.count('placeholder="永不过期"'), 2)
         self.assertIn("dp-popover", js_bundle)
         self.assertIn("DP_MAX_YEAR = 9999", js_bundle)
         self.assertIn("+30天", js_bundle)
@@ -989,7 +989,7 @@ rules:
             admin = sb_user.get_user(conn, "admin")
             norm = sb_user.get_user(conn, "norm")
             campus_cfg = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            normal_cfg = (sb_user.USERS_DIR / norm["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            normal_cfg = (sb_user.USERS_DIR / norm["token"] / "normal").read_text(encoding="utf-8")
 
             self.assertEqual(campus_cfg.count("name: 💬 QQ/微信分流"), 1)
             self.assertEqual(campus_cfg.count("PROCESS-NAME,QQ.exe,💬 QQ/微信分流"), 1)
@@ -1202,7 +1202,7 @@ rules:
             ) as resp:
                 self.assertEqual(resp.status, 200)
 
-            with request(f"/user/{rm_after['token']}/clash-campus-free") as resp:
+            with request(f"/user/{rm_after['token']}/normal") as resp:
                 self.assertEqual(resp.status, 200)
                 cd_normal = resp.headers.get("Content-Disposition", "")
                 self.assertIn('filename="normal-proxy"', cd_normal)
@@ -1211,6 +1211,11 @@ rules:
                 body_normal = resp.read().decode("utf-8")
                 self.assertNotIn("🆓 免流节点", body_normal)
                 self.assertIn("MATCH,🚀 节点选择", body_normal)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx:
+                request(f"/user/{rm_after['token']}/clash-campus-free")
+            self.assertEqual(ctx.exception.code, 403)
+            ctx.exception.close()
         finally:
             server.shutdown()
             server.server_close()
@@ -2299,7 +2304,7 @@ rules:
             alice = sb_user.get_user(conn, "alice")
             bob = sb_user.get_user(conn, "bob")
             alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            bob_cfg = (sb_user.USERS_DIR / bob["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            bob_cfg = (sb_user.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
             self.assertEqual(alice_cfg.count("night-cn-direct:"), 1)
             self.assertIn(f"/user/{alice['token']}/proxies?pool=auto", alice_cfg)
@@ -2559,7 +2564,7 @@ rules:
             bob = sb_user.get_user(conn, "bob")
             admin_cfg = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
             alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            bob_cfg = (sb_user.USERS_DIR / bob["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            bob_cfg = (sb_user.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
             # Admin (campus mode, cn_ipv6 checked): gets IPv6-only direct outbound, select group, and rules below night-cn-direct
             self.assertEqual(admin_cfg.count(f"name: {sb_user.yaml_quote('🆓 纯IPv6直连')}"), 1)

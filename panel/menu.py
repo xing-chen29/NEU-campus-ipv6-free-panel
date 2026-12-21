@@ -14,8 +14,8 @@ from .db import ManagerError
 
 def render_dashboard_text(conn: sqlite3.Connection) -> str:
     rows = rt.all_users(conn)
-    campus_cnt = sum(1 for r in rows if (r["sub_mode"] if "sub_mode" in r.keys() else "campus") == "campus")
-    normal_cnt = len(rows) - campus_cnt
+    campus_cnt = sum(1 for r in rows if "campus" in rt.user_allowed_modes(r))
+    normal_cnt = sum(1 for r in rows if "normal" in rt.user_allowed_modes(r))
     enabled_cnt = sum(1 for r in rows if r["enabled"])
     total_used = sum(int(r["upload_bytes"]) + int(r["download_bytes"]) for r in rows)
     monthly_quota = rt.server_monthly_quota(conn)
@@ -71,7 +71,8 @@ def _print_users_table(conn: sqlite3.Connection) -> None:
     table_rows: list[list[str]] = []
     for r in rows:
         role = "管理员" if r["is_admin"] else "普通"
-        mode = "科学上网" if (r["sub_mode"] if "sub_mode" in r.keys() else "campus") == "normal" else "校园免流"
+        allowed = rt.user_allowed_modes(r)
+        mode = "+".join("免流" if m == "campus" else "科学" for m in allowed)
         status = "启用" if r["enabled"] else f"停用({r['disabled_reason'] or 'manual'})"
         used = int(r["upload_bytes"]) + int(r["download_bytes"])
         quota = "不限量" if int(r["quota_bytes"]) == 0 else rt.fmt_traffic(int(r["quota_bytes"]))
@@ -104,6 +105,7 @@ def _menu_users(conn: sqlite3.Connection) -> None:
         print("  6. 启用/停用用户")
         print("  7. 轮换订阅令牌/协议密码")
         print("  8. 删除用户")
+        print("  9. 设置启用订阅链接（免流 / 科学 / 双开）")
         print("  0. 返回主菜单")
         choice = tui.prompt_text("请选择")
         if choice in ("0", ""):
@@ -114,8 +116,14 @@ def _menu_users(conn: sqlite3.Connection) -> None:
             elif choice == "2":
                 username = tui.prompt_text("用户名")
                 quota_gb = tui.prompt_text("流量额度(GB，0表示不限量)", "50")
+                mode_pick = tui.prompt_text("启用模式(1=免流 / 2=科学 / 3=双开)", "1")
+                mode_map = {"1": "campus", "2": "normal", "3": "both"}
                 if username:
-                    rt.cmd_add(conn, argparse.Namespace(username=username, quota_gb=quota_gb))
+                    rt.cmd_add(conn, argparse.Namespace(
+                        username=username,
+                        quota_gb=quota_gb,
+                        allowed_modes=mode_map.get(mode_pick, "campus"),
+                    ))
             elif choice == "3":
                 username = tui.prompt_text("用户名")
                 if username:
@@ -143,6 +151,14 @@ def _menu_users(conn: sqlite3.Connection) -> None:
                 username = tui.prompt_text("要删除的用户名")
                 if username and tui.prompt_confirm(f"确认永久删除 {username}"):
                     rt.cmd_delete(conn, argparse.Namespace(username=username, yes=True))
+            elif choice == "9":
+                username = tui.prompt_text("用户名")
+                mode_pick = tui.prompt_text("启用模式(1=仅免流 / 2=仅科学 / 3=双开)", "1")
+                mode_map = {"1": "campus", "2": "normal", "3": "both"}
+                if username and mode_pick in mode_map:
+                    rt.cmd_mode(conn, argparse.Namespace(username=username, modes=mode_map[mode_pick]))
+                elif username:
+                    print(tui.yellow("无效模式选项。"))
             else:
                 print(tui.yellow("无效选项。"))
         except (ManagerError, OSError, sqlite3.Error) as exc:

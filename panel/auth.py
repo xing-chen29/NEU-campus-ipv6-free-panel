@@ -44,9 +44,12 @@ from ._runtime import rt
 from .db import ManagerError, WebRequestError
 
 def user_link(row: sqlite3.Row, mode: str | None = None) -> str:
-    sub_mode = mode if mode in {"campus", "normal"} else (
-        row["sub_mode"] if "sub_mode" in row.keys() and row["sub_mode"] in {"campus", "normal"} else "campus"
-    )
+    if mode in {"campus", "normal"}:
+        sub_mode = mode
+    else:
+        allowed = rt.user_allowed_modes(row)
+        current = row["sub_mode"] if "sub_mode" in row.keys() else ""
+        sub_mode = current if current in allowed else allowed[0]
     return f"{rt.subscription_base_url()}/user/{row['token']}/{sub_mode}"
 
 

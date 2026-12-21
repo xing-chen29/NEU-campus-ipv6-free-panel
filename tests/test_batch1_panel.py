@@ -225,7 +225,7 @@ class TestBatch1Features(unittest.TestCase):
             clash.render_subscriptions(conn)
 
             alice_cfg = (db.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            bob_cfg = (db.USERS_DIR / bob["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            bob_cfg = (db.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
             self.assertIn('name: "📊 本人状态"', alice_cfg)
             self.assertIn("    type: direct", alice_cfg)

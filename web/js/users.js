@@ -28,9 +28,81 @@ function statusBadgeHtml(user) {
   return `<span class="badge danger">${label}</span>`;
 }
 
+function getAllowedModes(user) {
+  if (Array.isArray(user.allowed_modes) && user.allowed_modes.length) {
+    return user.allowed_modes.filter(m => m === 'campus' || m === 'normal');
+  }
+  return [user.sub_mode === 'normal' ? 'normal' : 'campus'];
+}
+
 function modeBadgeHtml(user) {
-  if (user.sub_mode === 'normal') return '<span class="badge mode-normal">科学上网</span>';
-  return '<span class="badge mode-campus">校园免流</span>';
+  const modes = getAllowedModes(user);
+  const parts = [];
+  if (modes.includes('campus')) parts.push('<span class="badge mode-campus">校园免流</span>');
+  if (modes.includes('normal')) parts.push('<span class="badge mode-normal">科学上网</span>');
+  return parts.join('');
+}
+
+function setModeChecks(container, modes) {
+  if (!container) return;
+  const set = new Set(Array.isArray(modes) && modes.length ? modes : ['campus']);
+  container.querySelectorAll('input[type="checkbox"]').forEach(el => {
+    el.checked = set.has(el.value);
+  });
+}
+
+function readModeChecks(container) {
+  if (!container) return ['campus'];
+  return Array.from(container.querySelectorAll('input[type="checkbox"]:checked')).map(el => el.value);
+}
+
+function renderSubLinkCards(container, info) {
+  if (!container || !info) return;
+  const modes = Array.isArray(info.allowed_modes) && info.allowed_modes.length
+    ? info.allowed_modes
+    : [info.sub_mode === 'normal' ? 'normal' : 'campus'];
+  const campusOn = modes.includes('campus');
+  const normalOn = modes.includes('normal');
+  const campusUrl = info.subscription_campus || '';
+  const normalUrl = info.subscription_normal || '';
+  const legacyUrl = info.subscription_legacy || '';
+  const card = (title, badgeHtml, url, isOff, copyLabel) => `
+    <div class="sub-link-card${isOff ? ' is-off' : ''}">
+      <div class="sub-link-head">
+        <div class="sub-link-title"><span>${escapeHtml(title)}</span>${badgeHtml}</div>
+        <button class="btn sm" type="button" data-copy-url="${escapeHtml(url)}" data-copy-label="${escapeHtml(copyLabel)}">复制</button>
+      </div>
+      <div class="sub-link-url">${escapeHtml(url)}</div>
+    </div>`;
+  const rows = [];
+  if (campusUrl) {
+    rows.push(card(
+      '校园免流 /campus',
+      campusOn ? '<span class="badge good">已启用</span>' : '<span class="badge">未启用</span>',
+      campusUrl,
+      !campusOn,
+      '校园免流订阅已复制'
+    ));
+  }
+  if (normalUrl) {
+    rows.push(card(
+      '科学上网 /normal',
+      normalOn ? '<span class="badge good">已启用</span>' : '<span class="badge">未启用</span>',
+      normalUrl,
+      !normalOn,
+      '科学上网订阅已复制'
+    ));
+  }
+  if (legacyUrl) {
+    rows.push(card(
+      '旧版免流 /clash-campus-free',
+      campusOn ? '<span class="badge accent">桥接免流</span>' : '<span class="badge">未启用</span>',
+      legacyUrl,
+      !campusOn,
+      '旧版免流链接已复制'
+    ));
+  }
+  container.innerHTML = rows.join('');
 }
 
 function priorityBadgeHtml(user) {
@@ -164,8 +236,9 @@ export function fillUserNode(container, user) {
 export function updateUserStatusSummary(allUsers) {
   const el = $('#user-status-summary');
   if (!el) return;
-  const campusCount = allUsers.filter(u => (u.sub_mode || 'campus') === 'campus').length;
-  const normalCount = allUsers.filter(u => u.sub_mode === 'normal').length;
+  const campusCount = allUsers.filter(u => getAllowedModes(u).includes('campus')).length;
+  const normalCount = allUsers.filter(u => getAllowedModes(u).includes('normal')).length;
+  const dualCount = allUsers.filter(u => getAllowedModes(u).length === 2).length;
   const enabledCount = allUsers.filter(u => u.enabled).length;
   const stackCounts = { dual: 0, ipv6: 0, ipv4: 0 };
   allUsers.forEach(u => {
@@ -175,14 +248,18 @@ export function updateUserStatusSummary(allUsers) {
     else if (st === 'ipv4') stackCounts.ipv4 += 1;
   });
   const activeStacks = stackCounts.dual + stackCounts.ipv6 + stackCounts.ipv4;
-  el.innerHTML = [
-    `<span class="badge accent">校园免流 ${campusCount}</span>`,
-    `<span class="badge">科学上网 ${normalCount}</span>`,
-    `<span class="badge good">启用 ${enabledCount}/${allUsers.length}</span>`,
+  const parts = [
+    `<span class="badge accent">免流 ${campusCount}</span>`,
+    `<span class="badge">科学 ${normalCount}</span>`,
+  ];
+  if (dualCount > 0) parts.push(`<span class="badge mode-normal">双开 ${dualCount}</span>`);
+  parts.push(`<span class="badge good">启用 ${enabledCount}/${allUsers.length}</span>`);
+  parts.push(
     activeStacks > 0
       ? `<span class="badge">实时栈 双栈${stackCounts.dual} / v6 ${stackCounts.ipv6} / v4 ${stackCounts.ipv4}</span>`
       : `<span class="badge">实时栈 空闲</span>`
-  ].join('');
+  );
+  el.innerHTML = parts.join('');
 }
 
 export function renderUsers() {
@@ -440,7 +517,8 @@ export function render(data) {
   syncHistoryUserOptions();
   const sig = `${state.todayCn}::${state.priorityFilter}::` + state.users.map(u => [
     u.username, u.is_admin ? 1 : 0, u.enabled ? 1 : 0, u.disabled_reason || '',
-    u.note || '', u.expires_at || '', u.sub_mode || 'campus', u.priority || 'standard',
+    u.note || '', u.expires_at || '', u.sub_mode || 'campus', getAllowedModes(u).join(','),
+    u.priority || 'standard',
     (u.assigned_ips || []).join(','), u.down_mbps || 0, u.up_mbps || 0,
     u.hysteria2_port, u.tuic_port || '', u.uses_server_quota ? 1 : 0
   ].join(':')).join('|');
@@ -484,20 +562,26 @@ export function setViewMode(mode) {
 }
 
 export function openDrawer(user) {
-  const drawerMask = $('#drawer-mask');
-  const drawer = $('#drawer');
+  const manageDialog = $('#manage-dialog');
   const isAdmin = Boolean(user.is_admin);
   const displayNote = user.note || (isAdmin ? '管理员' : '');
+  const allowedModes = getAllowedModes(user);
   state.drawerUser = user.username;
-  $('#drawer-form').classList.toggle('is-admin', isAdmin);
+  $('#manage-form').classList.toggle('is-admin', isAdmin);
+  $('#d-grid').classList.toggle('is-single', isAdmin);
   $('#d-name').textContent = displayNote ? displayNote : user.username;
   $('#d-role').textContent = displayNote
     ? `${user.username} · ${isAdmin ? '管理员' : '普通用户'} · ${portsText(user)}`
     : `${isAdmin ? '管理员' : '普通用户'} · ${portsText(user)}`;
   $('#d-note').value = displayNote;
-  $('#d-mode').value = user.sub_mode === 'normal' ? 'normal' : 'campus';
+  setModeChecks($('#d-modes'), allowedModes);
+  renderSubLinkCards($('#d-links-list'), {
+    ...user,
+    allowed_modes: allowedModes,
+  });
 
   $('#d-admin-notice').style.display = isAdmin ? 'block' : 'none';
+  $('#d-col-right').style.display = isAdmin ? 'none' : 'flex';
   $('#d-sec-quota').style.display = isAdmin ? 'none' : 'flex';
   $('#d-sec-network').style.display = isAdmin ? 'none' : 'flex';
   $('#d-quota-field').style.display = isAdmin ? 'none' : 'flex';
@@ -515,25 +599,22 @@ export function openDrawer(user) {
     $('#d-down-mbps').value = Number(user.down_mbps || 0);
     $('#d-up-mbps').value = Number(user.up_mbps || 0);
     $('#d-speed-help').textContent = state.tcSupported
-      ? 'Hysteria2上下行原生硬限速，TUIC下载由Linux tc限速'
-      : 'Hysteria2上下行原生硬限速，当前未检测到Linux tc、TUIC暂不限速';
+      ? 'Hysteria2原生限速，TUIC下载由Linux tc限速。'
+      : 'Hysteria2原生限速，当前未检测到Linux tc、TUIC暂不限速。';
     renderIpPicker($('#d-ip-list'), user.assigned_ips || []);
-    $('#d-toggle-btn').textContent = user.enabled ? '停用该用户' : '启用该用户';
+    $('#d-toggle-btn').textContent = user.enabled ? '停用用户' : '启用用户';
   }
 
-  drawerMask.classList.add('open');
-  drawer.classList.add('open');
-  drawer.setAttribute('aria-hidden', 'false');
+  if (!manageDialog.open) manageDialog.showModal();
 }
 
-export function closeDrawer() {
-  const drawerMask = $('#drawer-mask');
-  const drawer = $('#drawer');
+export async function closeDrawer() {
+  const manageDialog = $('#manage-dialog');
   closeDatePicker();
   state.drawerUser = null;
-  drawerMask.classList.remove('open');
-  drawer.classList.remove('open');
-  drawer.setAttribute('aria-hidden', 'true');
+  if (manageDialog && manageDialog.open) {
+    await smoothCloseDialog(manageDialog);
+  }
 }
 
 export function handleUserAction(e) {
@@ -561,12 +642,53 @@ export function initUsers() {
   const adminZone = $('#admin-zone');
   const cardsBox = $('#cards-box');
   const tableBody = $('#table-body');
-  const drawerMask = $('#drawer-mask');
-  const drawer = $('#drawer');
+  const manageDialog = $('#manage-dialog');
   const createDialog = $('#create-dialog');
   const resetDialog = $('#reset-dialog');
   const resetResultDialog = $('#reset-result-dialog');
   const deleteDialog = $('#delete-dialog');
+
+  const bindModeGuard = container => {
+    if (!container) return;
+    container.addEventListener('change', e => {
+      const input = e.target;
+      if (!(input instanceof HTMLInputElement) || input.type !== 'checkbox') return;
+      if (!readModeChecks(container).length) {
+        input.checked = true;
+        toast('至少保留 1 种启用订阅模式', true);
+      }
+      if (container.id === 'd-modes') {
+        const user = state.users.find(u => u.username === state.drawerUser);
+        if (user) {
+          renderSubLinkCards($('#d-links-list'), {
+            ...user,
+            allowed_modes: readModeChecks(container),
+          });
+        }
+      }
+    });
+  };
+  bindModeGuard($('#d-modes'));
+  bindModeGuard($('#c-modes'));
+
+  const bindCopyDelegate = container => {
+    if (!container) return;
+    container.addEventListener('click', e => {
+      const btn = e.target.closest('[data-copy-url]');
+      if (!btn) return;
+      copyText(btn.dataset.copyUrl || '', btn.dataset.copyLabel || '订阅地址已复制');
+    });
+  };
+  bindCopyDelegate($('#d-links-list'));
+  bindCopyDelegate($('#reset-result-links'));
+
+  const openLinksResultDialog = (title, copy, res) => {
+    state.resetResultUrl = res.subscription || '';
+    $('#reset-result-title').textContent = title;
+    $('#reset-result-copy').textContent = copy;
+    renderSubLinkCards($('#reset-result-links'), res);
+    resetResultDialog.showModal();
+  };
 
   $('#mode-card').addEventListener('click', () => setViewMode('card'));
   $('#mode-table').addEventListener('click', () => setViewMode('table'));
@@ -595,31 +717,42 @@ export function initUsers() {
   });
   createDialog.addEventListener('close', closeDatePicker);
 
-  drawerMask.addEventListener('click', () => { if (!state.busy) closeDrawer(); });
-  $('#d-close').addEventListener('click', () => { if (!state.busy) closeDrawer(); });
-  $('#d-exp-clear').addEventListener('click', () => { $('#d-exp').value = ''; closeDatePicker(); });
-  document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') {
-      if (isDatePickerOpen()) {
-        e.preventDefault();
-        closeDatePicker();
-        return;
-      }
-      if (!state.busy && state.drawerUser !== null && !resetDialog.open && !deleteDialog.open && !resetResultDialog.open) {
-        closeDrawer();
-      }
+  manageDialog.addEventListener('cancel', e => {
+    if (state.busy) { e.preventDefault(); return; }
+    if (isDatePickerOpen()) {
+      e.preventDefault();
+      closeDatePicker();
+      return;
     }
+    e.preventDefault();
+    closeDrawer();
   });
+  manageDialog.addEventListener('close', () => {
+    closeDatePicker();
+    state.drawerUser = null;
+  });
+  manageDialog.addEventListener('click', e => {
+    if (e.target === manageDialog && !state.busy) closeDrawer();
+  });
+  $('#d-close').addEventListener('click', () => { if (!state.busy) closeDrawer(); });
+  $('#d-cancel').addEventListener('click', () => { if (!state.busy) closeDrawer(); });
+  $('#d-exp-clear').addEventListener('click', () => { $('#d-exp').value = ''; closeDatePicker(); });
 
-  $('#drawer-form').addEventListener('submit', async e => {
+  $('#manage-form').addEventListener('submit', async e => {
     e.preventDefault();
     const user = state.users.find(u => u.username === state.drawerUser);
     if (!user) return;
+    const allowedModes = readModeChecks($('#d-modes'));
+    if (!allowedModes.length) {
+      toast('至少保留 1 种启用订阅模式', true);
+      return;
+    }
     let payload;
     if (user.is_admin) {
       payload = {
         note: $('#d-note').value.trim(),
-        sub_mode: $('#d-mode').value
+        allowed_modes: allowedModes,
+        sub_mode: allowedModes[0]
       };
     } else {
       const expiresAt = $('#d-exp').value.trim();
@@ -642,7 +775,8 @@ export function initUsers() {
         quota_gb: quotaGb,
         note: $('#d-note').value.trim(),
         expires_at: expiresAt,
-        sub_mode: $('#d-mode').value,
+        allowed_modes: allowedModes,
+        sub_mode: allowedModes[0],
         priority: $('#d-priority').value === 'vip' ? 'vip' : 'standard',
         down_mbps: downMbps,
         up_mbps: upMbps,
@@ -653,14 +787,14 @@ export function initUsers() {
       `/users/${encodeURIComponent(user.username)}/profile`,
       'PATCH',
       payload,
-      `已更新 ${user.username} 的资料`,
+      `已保存 ${user.username} 的设置`,
       {
         btn: $('#d-save'),
         loadingText: '保存中…',
-        overlayContainer: drawer,
-        loadingTitle: '正在保存资料…',
-        loadingSub: '正在写入数据库并更新用户订阅',
-        successTitle: '资料已保存',
+        overlayContainer: manageDialog,
+        loadingTitle: '正在保存…',
+        loadingSub: '更新数据库与用户订阅',
+        successTitle: '已保存',
         onSuccess: () => closeDrawer()
       }
     );
@@ -682,7 +816,7 @@ export function initUsers() {
     );
     if (res) {
       const updated = state.users.find(u => u.username === user.username);
-      if (updated) $('#d-toggle-btn').textContent = updated.enabled ? '停用该用户' : '启用该用户';
+      if (updated) $('#d-toggle-btn').textContent = updated.enabled ? '停用用户' : '启用用户';
     }
   });
 
@@ -710,17 +844,18 @@ export function initUsers() {
         successTitle: '凭据已重置',
         onSuccess: async res => {
           await smoothCloseDialog(resetDialog);
-          state.resetResultUrl = res.subscription || '';
-          $('#reset-result-copy').textContent = `已重置 ${username} 的订阅地址与节点密码，旧凭证已立即失效。`;
-          $('#reset-result-url').textContent = state.resetResultUrl;
-          resetResultDialog.showModal();
+          openLinksResultDialog(
+            '新订阅已生成',
+            `已重置 ${username} 的凭据，旧链接与密码立即失效。`,
+            res
+          );
           if (state.resetResultUrl) {
             const copied = await copyText(
               state.resetResultUrl,
-              `${username} 的新订阅地址已自动复制`,
+              `${username} 的主订阅已自动复制`,
               { silentFail: true }
             );
-            if (!copied) toast(`${username} 的订阅与密码已重置，请点击“复制新订阅”`);
+            if (!copied) toast(`${username} 凭据已重置，请点击复制`);
           } else {
             toast(`${username} 的订阅与密码已重置`);
           }
@@ -783,7 +918,7 @@ export function initUsers() {
     $('#c-username').value = '';
     $('#c-quota').value = '100';
     $('#c-note').value = '';
-    $('#c-mode').value = 'campus';
+    setModeChecks($('#c-modes'), ['campus']);
     $('#c-priority').value = 'standard';
     $('#c-exp').value = '';
     $('#c-down-mbps').value = '0';
@@ -796,6 +931,11 @@ export function initUsers() {
   $('#create-form').addEventListener('submit', async e => {
     e.preventDefault();
     const username = $('#c-username').value.trim();
+    const allowedModes = readModeChecks($('#c-modes'));
+    if (!allowedModes.length) {
+      toast('至少保留 1 种启用订阅模式', true);
+      return;
+    }
     const expiresAt = $('#c-exp').value.trim();
     if (expiresAt && !/^\d{4}-\d{2}-\d{2}$/.test(expiresAt)) {
       toast('到期日期格式不正确，请输入 4 位年份（YYYY-MM-DD）', true);
@@ -817,7 +957,8 @@ export function initUsers() {
       quota_gb: quotaGb,
       note: $('#c-note').value.trim(),
       expires_at: expiresAt,
-      sub_mode: $('#c-mode').value,
+      allowed_modes: allowedModes,
+      sub_mode: allowedModes[0],
       priority: $('#c-priority').value === 'vip' ? 'vip' : 'standard',
       down_mbps: downMbps,
       up_mbps: upMbps,
@@ -827,16 +968,31 @@ export function initUsers() {
       '/users',
       'POST',
       payload,
-      `用户 ${username} 已创建`,
+      '',
       {
         btn: $('#c-submit'),
         loadingText: '创建中…',
         overlayContainer: createDialog,
         loadingTitle: `正在创建 ${username}…`,
-        loadingSub: '正在写入数据库并生成双协议节点与订阅',
-        successTitle: '用户已创建',
-        onSuccess: async () => {
+        loadingSub: '分配端口与订阅链接',
+        successTitle: '已创建',
+        onSuccess: async res => {
           await smoothCloseDialog(createDialog);
+          openLinksResultDialog(
+            '用户已创建',
+            `已为 ${username} 生成订阅链接，请发送已启用项。`,
+            res
+          );
+          if (state.resetResultUrl) {
+            const copied = await copyText(
+              state.resetResultUrl,
+              `${username} 的主订阅已自动复制`,
+              { silentFail: true }
+            );
+            if (!copied) toast(`用户 ${username} 已创建，请复制订阅链接`);
+          } else {
+            toast(`用户 ${username} 已创建`);
+          }
         }
       }
     );

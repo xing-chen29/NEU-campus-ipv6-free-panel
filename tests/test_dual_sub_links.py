@@ -106,18 +106,18 @@ class TestDualSubscriptionLinks(unittest.TestCase):
         _runtime._COMPAT_ORIGINALS.update(self._orig_compat_originals)
         self._tmp.cleanup()
 
-    def test_dual_links_serve_fixed_mode_and_legacy_follows_db(self) -> None:
+    def test_dual_links_enforce_allowed_modes_and_legacy_bridges_campus(self) -> None:
+        import urllib.error
+
         with contextlib.closing(db.connect()) as conn:
             with contextlib.redirect_stdout(io.StringIO()):
                 cli.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
                 cli.cmd_add(conn, argparse.Namespace(username="alice", quota_gb="50"))
-            # Switch alice to normal mode in DB
-            conn.execute("UPDATE users SET sub_mode='normal' WHERE username='alice'")
-            conn.commit()
-            clash.render_subscriptions(conn)
+                cli.cmd_mode(conn, argparse.Namespace(username="alice", modes="normal"))
 
             alice = db.get_user(conn, "alice")
             token = alice["token"]
+            self.assertEqual(policy.user_allowed_modes(alice), ["normal"])
             self.assertTrue(auth.user_link(alice).endswith(f"/user/{token}/normal"))
             links = auth.user_links(alice)
             self.assertTrue(links["campus"].endswith(f"/user/{token}/campus"))
@@ -128,21 +128,15 @@ class TestDualSubscriptionLinks(unittest.TestCase):
             self.assertEqual(payload["subscription"], links["normal"])
             self.assertEqual(payload["subscription_campus"], links["campus"])
             self.assertEqual(payload["subscription_normal"], links["normal"])
+            self.assertEqual(payload["subscription_legacy"], links["legacy"])
+            self.assertEqual(payload["allowed_modes"], ["normal"])
 
             server = web.create_web_server(0, "127.0.0.1")
             port = server.server_address[1]
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                # /campus ALWAYS serves campus rules even when DB sub_mode='normal'
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/campus") as resp:
-                    self.assertEqual(resp.status, 200)
-                    self.assertIn("campus-free", resp.headers.get("Content-Disposition", ""))
-                    body = resp.read().decode("utf-8")
-                    self.assertIn("🆓 免流节点", body)
-                    self.assertIn("纯IPv6免流", body)
-
-                # /normal ALWAYS serves normal rules
+                # Only normal enabled -> /normal 200, /campus 403, legacy /clash-campus-free 403
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal") as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
@@ -150,16 +144,96 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertIn("🌐 订阅模式: 科学上网", body)
                     self.assertNotIn("🆓 免流节点", body)
 
-                # legacy /clash-campus-free follows DB sub_mode='normal'
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free") as resp:
+                for blocked in ("campus", "clash-campus-free"):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/{blocked}")
+                    self.assertEqual(ctx.exception.code, 403)
+                    ctx.exception.close()
+
+                # Enable BOTH modes via CLI -> /campus 200, /normal 200, legacy bridges to campus!
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cli.cmd_mode(conn, argparse.Namespace(username="alice", modes="both"))
+                alice = db.get_user(conn, "alice")
+                self.assertEqual(policy.user_allowed_modes(alice), ["campus", "normal"])
+
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/campus") as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("campus-free", resp.headers.get("Content-Disposition", ""))
+                    body = resp.read().decode("utf-8")
+                    self.assertIn("🆓 免流节点", body)
+                    self.assertIn("纯IPv6免流", body)
+
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal") as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
+
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free") as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("campus-free", resp.headers.get("Content-Disposition", ""))
                     body = resp.read().decode("utf-8")
-                    self.assertIn("🌐 订阅模式: 科学上网", body)
+                    self.assertIn("🆓 免流节点", body)
+                    self.assertIn("纯IPv6免流", body)
+
+                # Only campus enabled -> /campus & legacy 200, /normal 403
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cli.cmd_mode(conn, argparse.Namespace(username="alice", modes="campus"))
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal")
+                self.assertEqual(ctx.exception.code, 403)
+                ctx.exception.close()
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free") as resp:
+                    self.assertEqual(resp.status, 200)
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=3)
+
+    def test_allowed_modes_validation_and_db_migration(self) -> None:
+        self.assertEqual(policy.parse_allowed_modes("both"), ["campus", "normal"])
+        self.assertEqual(policy.parse_allowed_modes("normal,campus"), ["campus", "normal"])
+        self.assertEqual(policy.parse_allowed_modes(["normal"]), ["normal"])
+        with self.assertRaises(db.ManagerError):
+            policy.parse_allowed_modes([])
+        with self.assertRaises(db.ManagerError):
+            policy.parse_allowed_modes("invalid")
+
+        # Simulate legacy DB without allowed_modes column
+        import sqlite3
+        legacy_db = self.root / "legacy.db"
+        raw = sqlite3.connect(str(legacy_db))
+        raw.execute(
+            """CREATE TABLE users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE,
+                is_admin INTEGER NOT NULL DEFAULT 0,
+                token TEXT NOT NULL UNIQUE,
+                password TEXT NOT NULL,
+                port INTEGER NOT NULL UNIQUE,
+                quota_bytes INTEGER NOT NULL DEFAULT 0,
+                upload_bytes INTEGER NOT NULL DEFAULT 0,
+                download_bytes INTEGER NOT NULL DEFAULT 0,
+                last_upload_counter INTEGER NOT NULL DEFAULT 0,
+                last_download_counter INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                sub_mode TEXT NOT NULL DEFAULT 'campus',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        raw.execute(
+            """INSERT INTO users(username,is_admin,token,password,port,sub_mode,created_at,updated_at)
+               VALUES ('u_campus',0,'a','p1',30001,'campus','2026-01-01','2026-01-01'),
+                      ('u_normal',0,'b','p2',30002,'normal','2026-01-01','2026-01-01')"""
+        )
+        raw.commit()
+        raw.close()
+
+        db.DB_PATH = legacy_db
+        with contextlib.closing(db.connect()) as conn:
+            u_c = db.get_user(conn, "u_campus")
+            u_n = db.get_user(conn, "u_normal")
+            self.assertEqual(policy.user_allowed_modes(u_c), ["campus"])
+            self.assertEqual(policy.user_allowed_modes(u_n), ["normal"])
 
     def test_nginx_route_allows_dual_links_and_legacy(self) -> None:
         core_sh = (PROJECT_ROOT / "install" / "02_core.sh").read_text(encoding="utf-8")

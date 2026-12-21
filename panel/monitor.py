@@ -354,6 +354,7 @@ def web_user_payload(
         "note": row["note"],
         "expires_at": "" if row["is_admin"] else row["expires_at"],
         "sub_mode": row["sub_mode"],
+        "allowed_modes": rt.user_allowed_modes(row),
         "priority": "admin" if row["is_admin"] else (row["priority"] if "priority" in row.keys() else "standard"),
         "direct_rule_groups": rt.parse_user_direct_rule_groups(direct_groups_raw),
         "assigned_ips": [] if row["is_admin"] else rt.parse_user_assigned_ips(
@@ -379,6 +380,7 @@ def web_user_payload(
         "subscription": rt.user_link(row),
         "subscription_campus": rt.user_link(row, "campus"),
         "subscription_normal": rt.user_link(row, "normal"),
+        "subscription_legacy": rt.user_links(row)["legacy"],
     }
 
 

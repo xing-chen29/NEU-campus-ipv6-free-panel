@@ -278,7 +278,7 @@ class TestBatch2Deploy(unittest.TestCase):
 
                     admin_cfg = (db.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
                     admin_proxies = (db.USERS_DIR / admin["token"] / "proxies").read_text(encoding="utf-8")
-                    bob_cfg = (db.USERS_DIR / bob["token"] / "clash-campus-free").read_text(encoding="utf-8")
+                    bob_cfg = (db.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
                     self.assertIn("?pool=auto", admin_cfg)
                     self.assertIn("night-cn-direct:", admin_cfg)
