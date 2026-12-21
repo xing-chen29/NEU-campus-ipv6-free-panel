@@ -5,7 +5,7 @@
 - **运行环境硬约束**：
   - VPS端：全新**Ubuntu 20.04+ / Debian 11+**双栈VPS（推荐Ubuntu 24.04 / Debian 12），**Python 3.8.2+**（`sb-user.py`与`panel/`仅使用Python 3.8标准库，严禁Python 3.9+/3.10+运行时语法或API）。
   - 前端：`web/`模块化原生HTML/CSS/ES Modules（零外部CDN、零npm/构建工具，受严格CSP `script-src 'self'`约束）。
-  - 分发方式：已彻底移除旧版`sing-box.sh`（Base64嵌包）与`admin-page.html`单文件，改为`install.sh`+`install/`纯新装脚本与CI构建扁平Release压缩包`neu-panel-<tag>.tar.gz`。
+  - 分发方式：已合并至`main`并发布`v2.0.0`（`f091f1e`）；旧版`sing-box.sh`仅保留为升级提示桩（打印迁移指南链接与新命令后退出`1`），新装统一使用`install.sh`+`install/`与CI构建扁平Release压缩包`neu-panel-<tag>.tar.gz`；旧库迁移/回滚指南见`docs/MIGRATION_FROM_V1.md`。
   - 本地语法检查：Node 22+用于执行`node --check web/js/*.js`（ES Modules校验）。
 
 ## 核心文件导航
@@ -26,7 +26,7 @@
 - `web/`：模块化管理控制台（`index.html`、`css/{theme,layout,components}.css`、`js/{api,charts,datepicker,main,rules,settings,users}.js`）。
 - `install.sh` + `install/{01_env,02_core,03_panel}.sh`：纯新装VPS一键安装与卸载脚本（含sysctl BBR/QUIC调优、独立`sb-user-nginx.service`、`sing-box.service`、`sb-user-web.service`与`/usr/local/bin/sb`）。
 - `.github/workflows/release.yml`：CI静态/单测/真机`sing-box check`流水线及`v*`标签Release自动打包发布。
-- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web,test_phase1_admin_ops,test_dual_sub_links}.py`：完整单元测试套件（共66项）。
+- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web,test_phase1_admin_ops,test_dual_sub_links}.py`：完整单元测试套件（共**70项**：`tests/` 38 + `test_sb_user.py` 32）。
 - `neu-library-direct-rules.csv`：84条东北大学图书馆公开学术数据库eTLD+1直连规则（UTF-8 BOM，可直接在控制台一键导入）。
 - `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`：部署教程、变更日志与GPL-3.0合规声明。
 

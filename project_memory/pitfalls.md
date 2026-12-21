@@ -70,3 +70,19 @@
 - **原因与规避**：
   1. `sb-user login-url`生成的是浏览器一次性登录后台链接（`/admin/login/<hex>`），只能用浏览器打开一次，不能导进Clash；Clash订阅须用`sb-user show <username>`输出的`/user/<token>/campus`、`/normal`或`/clash-campus-free`。
   2. 执行`install.sh`后再还原旧`users.db`会覆盖安装时临时生成的新库令牌，还原前记下的临时链接会因查无此令牌直接返回`403`。
+
+## 16. CSS加载顺序导致`layout.css`里的手机端规则被`components.css`覆盖
+- **现象**：手机窄屏下管理员面板仍维持3列并冲破边框、整页出现右侧空白溢出。
+- **规避**：`web/index.html`加载顺序为`theme.css`→`layout.css`→`components.css`，所有组件级`@media`覆盖规则必须放在`components.css`末尾（已由`test_mobile_responsive_rules_not_shadowed_by_cascade`强断言）。
+
+## 17. HTTP源打开`<dialog>`弹窗时`execCommand('copy')`失效
+- **现象**：纯HTTP地址下`navigator.clipboard`不可用，fallback把`<textarea>`挂到`document.body`会被原生`dialog.showModal()`的inert状态拦截导致复制失败。
+- **规避**：`web/js/api.js`的`copyText()`将fallback `<textarea readonly>`挂载到最顶层`dialog[open]`内，并严格检查`document.execCommand('copy')`返回值。
+
+## 18. 交互式SSH切忌直接粘贴`set -e`，GitHub tar包目录名带完整40位SHA
+- **现象**：在交互bash粘贴`set -e`后，因`archive/<7位短SHA>.tar.gz`解压目录含完整40位SHA导致`cp`报错，bash立即退出并显示`连接断开`。
+- **规避**：热更新命令一律包在子Shell`( ... )`里，并用`find "${TMP}" -mindepth 1 -maxdepth 1 -type d | head -n 1`自动识别解压目录。
+
+## 19. 数据库升级热更新并发启动引发`duplicate column name`
+- **现象**：先`systemctl restart sb-user-web.service`紧接着跑`sb-user render`，两进程同时检测到缺列并执行`ALTER TABLE`，后者报错退出。
+- **规避**：`panel/db.py`已通过`_add_column_if_missing()`捕获`duplicate column name`保证幂等；热更新顺序仍保持先`sb-user render`再`systemctl restart sb-user-web.service`。

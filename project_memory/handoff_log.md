@@ -1,27 +1,20 @@
 # 阶段进度与交接日志
 
-## 当前状态（最近更新：2026-12-20）
-- **项目阶段**：已完成**Phase 1模块化架构重构（Batch 1–4）**：
-  - Batch 1：将单文件`sb-user.py`拆分为`panel/`12个Python 3.8兼容模块，引入内置`CollectorThread`（30s内存采样 / 180s落盘）替代`sb-user-collect.timer`，新增BT阻断路由`05_sbuser_bt_block_route.json`、非破坏式双栈`SB_USER_ALLOW`防火墙链（严格排在`SBU_IN`之后）、`📊 本人状态`订阅组及Phase 2扩展钩子。
-  - Batch 2：全新编写`install.sh`+`install/{01_env,02_core,03_panel}.sh`纯新装脚本（支持Ubuntu 20.04+/Debian 11+、sysctl BBR/QUIC调优、独立`sb-user-nginx.service`与`sb-user-web.service`、`/usr/local/bin/sb`快捷入口及`--uninstall`）和`.github/workflows/release.yml` CI/Release流水线，彻底移除`sing-box.sh`。
-  - Batch 3：将`admin-page.html`拆分为`web/index.html`+`web/css/*.css`+`web/js/*.js`（7个原生ES Modules），由`/admin/static/*`提供服务并启用严格CSP（`script-src 'self'`），删除`admin-page.html`与`web/assets/`，补充采集器健康状态与双模式/协议栈摘要。
-  - Batch 4：完善`tests/`测试覆盖与静态/安装脚本修复（Batch 4a），并完成`README.md`、`AGENTS.md`、`CHANGELOG.md`与`project_memory/*.md`文档及工程记忆全量同步（Batch 4b）。
-  - 一期后程（管理员终端菜单与运维扩展）：新增`panel/tui.py`与`panel/menu.py`（`sb-user menu`、`/usr/local/bin/sb`无参直入菜单），扩展`panel/sysops.py`（服务控制、`journalctl`日志、`systemd-run`防断SSH重载、一键体检、SQLite备份导出、`sing-box.bak`备份回滚），为`list`/`show`/`health`/`backup`补充`--json`输出，并优化Clash`📊 本人状态`卡片（有效缓冲时段、待连接文案、管理员专属`全服月池`）；同步修复`web/js/settings.js`空值判断与`install.sh`回滚守卫。
-  - **实机修复与Clash订阅卡片重构（`f546089`，CI Run `50624492075` 25s全绿）**：修复`sb-user health`实机报错（补导出`panel/netops.py`的`_input_chain_targets`并新增全量`rt.*`导出检查单测与非沙盒`_check_iptables_order`单测）；管理员订阅重构为`🖥️ 管理状态`（真实接入栈无IPv4警告/订阅模式/夜间直连/月池重置倒计时）与`📈 流量统计`（紧凑不截断`G`/`T`+百分比）；全员状态卡占位节点从`socks5(127.0.0.1:1)`改为`type: direct`消除红字`Timeout`；普通用户保留`campus`模式IPv4告警并精简流量文案。
-  - **CI维护**：`.github/workflows/release.yml`已升级`actions/checkout@v7`、`actions/setup-python@v7`、`actions/setup-node@v7`、`softprops/action-gh-release@v3`（待推送后在Actions核验）。
+## 当前状态（最近更新：2026-12-21）
+- **项目阶段**：已完成**v2.0.0正式发版并合入`main`（`f091f1e`）**：
+  - Batch 1–4 & 一期后程：`panel/`模块化（14个Python 3.8零依赖模块）、内置`CollectorThread`、BT阻断路由、双栈`SB_USER_ALLOW`防链序、`install.sh`+`install/`纯新装脚本、`web/`原生ES Modules与严格CSP、`sb-user menu`/`health`/`backup`与`--json`、Clash`🖥️ 管理状态`+`📈 流量统计`卡片优化（`type: direct`无`Timeout`）。
+  - **移动端与弹窗复制修复（`0de3d82`、`818017e`）**：修复HTTP源`<dialog>`内`execCommand('copy')`失效（fallback textarea挂入最顶层`dialog[open]`并校验返回值）；将8个组件`@media (max-width: 920px)`规则移至`components.css`末尾修复被桌面规则覆盖的cascade bug，补齐`<=600px`/`<=380px`手机端间距与`overflow-x: clip`。
+  - **双订阅多选启用与居中双栏弹窗（`a11e771`）**：数据库新增`allowed_modes`列（自动回填保留旧`sub_mode`），每用户默认下发`/campus`与`/normal`两链（共用端口与单额度池），未启用模式严格返回`403`，旧`/clash-campus-free`统一桥接`campus`；新增`sb-user mode <user> <campus|normal|both>`与菜单项9；管理/新建弹窗重构为居中双栏宽弹窗（`min(880px, ...)`，手机端单栏）并精简UX文案，新建与重置后均弹出双链接结果窗，修复卡片用户名硬断词。
+  - **发版收口与旧版迁移指引（`f091f1e` / Tag `v2.0.0`）**：移除卡片/表格外层3处重复`复制订阅`按钮；`panel/db.py`新增`_add_column_if_missing()`容忍并发加列竞态；`panel/web.py`补齐未捕获`Exception`->`500`JSON兜底；补齐8处表单`<label for>`/`aria-label`；根目录保留极简`sing-box.sh`升级提示桩（打印迁移指南与新命令后退出`1`），新增`docs/MIGRATION_FROM_V1.md`并更新`README.md`。
 - **验证基线（本地+CI+VPS实机）**：
-  - `python -m unittest discover -s . -p "test_*.py" -v`：**66/66全部通过**（`test_sb_user.py` 32项 + `tests/` 34项）。
-  - Python 3.8 AST兼容性校验（`feature_version=(3, 8)`）：全部`sb-user.py`及`panel/*.py`通过；零第三方依赖校验通过。
-  - 前端ES Modules语法检查（`node --check web/js/*.js`）：7个JS模块全部通过。
-  - Bash语法与`shellcheck -x`：GitHub Actions CI（Run `50624492075`）全部通过。
-  - **VPS实机验收（Ubuntu 20.04.6 LTS，保留旧`users.db` 6用户+`63888`端口+旧证书）**：`sing-box.service`、`sb-user-nginx.service`、`sb-user-web.service`三项均为`active`，`sb-user-collect.timer`已清理，`iptables`/`ip6tables`均为`SBU_IN`排在`SB_USER_ALLOW`之前，`sb-user login-url`与`/campus`订阅连接正常，用户已热更新`f546089`。
+  - `python -m unittest discover -s tests` + `test_sb_user`：**70/70全部通过**（`tests/` 38项 + `test_sb_user.py` 32项）。
+  - Python 3.8 AST兼容性校验、前端ESM `node --check`、`bash -n` + `shellcheck -x`、`sing-box check`：GitHub Actions Run `50757271549`（`v2.0.0`）全部通过，Release产物`neu-panel-v2.0.0.tar.gz`与`SHA256SUMS`已发布。
+  - **VPS实机验收（Ubuntu 20.04.6 LTS，保留旧`users.db` 6用户+`63888`端口+旧证书）**：三项服务均为`active`，`sb-user-collect.timer`已清理，双栈防火墙`SBU_IN`排在`SB_USER_ALLOW`之前；浏览器实测已运行`f091f1e`（无外层复制按钮、居中双栏弹窗已生效、零横向溢出）。
 - **延迟至下一阶段/新机验证项**：
-  - 全新空机（Ubuntu 24.04 / Debian 12）从零执行`install.sh`端到端验证及`--uninstall`清理（当前VPS为已过标准支持的Ubuntu 20.04.6 LTS，且为保留旧库升级场景）。
-  - 合并`refactor/phase1-modular-panel`→`main`并发布首个Release Tag（如`v2.0.0`，待用户确认）。
+  - 全新空机（Ubuntu 24.04 / Debian 12）从零执行`install.sh`端到端验证及`--uninstall`清理。
 - **后续规划 / 暂缓待办**：
-  - **订阅链接按模式区分后缀（已完成共享额度池版）**：已落地`/user/<token>/campus`（固定校园免流规则）、`/user/<token>/normal`（固定科学上网规则）、`/user/<token>/clash-campus-free`（兼容旧客户端，按DB`sub_mode`返回）；后台`web_user_payload()`同步返回`subscription`/`subscription_campus`/`subscription_normal`，Nginx正则同步放行；**待后续阶段设计**：每用户为`campus`与`normal`各自独立分配Hy2/TUIC端口、独立计数器与独立额度池（真·一链接一额度池）。
   - **用户面板UI调整**：按用户要求延后至所有功能完成后统一处理。
-  - **Phase 2功能backlog**：VLESS Reality多协议入站与节点渲染（已有`TCP_REALITY_PORT_MIN`/`MAX`与`EXTRA_INBOUND_BUILDERS`/`EXTERNAL_NODE_HOOKS`占位钩子）、WARP解锁中心、多机节点聚合、订阅`ETag/304`协商等。
+  - **Phase 2功能backlog**：VLESS Reality多协议入站与节点渲染（已有扩展钩子）、WARP解锁中心、多机节点聚合、订阅`ETag/304`协商等。
 
 ## 已验收核心能力清单
 1. **免密安全管理控制台（`/admin`）**：彻底关闭`/user/<token>/page`与`/user/<token>/api/*`（`404`）；`sb-user login-url`生成5分钟一次性登录链接换取30天`HttpOnly; SameSite=Lax` Cookie并跳转`/admin`；保留本机回环/SSH隧道免密直连（受Nginx代理头边界严格隔离）。
@@ -40,27 +33,5 @@ python -c "import ast, pathlib; [ast.parse(p.read_text('utf-8'), filename=str(p)
 Get-ChildItem web\js\*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { throw "Failed: $_" } }
 ```
 
-### 2. VPS端不断SSH热更新（模块化目录同步）
-```bash
-# 仅更新sb-user.py、panel/与web/（不重启sing-box，SSH不断连）
-tmp_dir="$(mktemp -d)" \
-  && curl -fsSL "https://github.com/xing-chen29/NEU-campus-ipv6-free-panel/archive/<SHA>.tar.gz" \
-  | tar -xz -C "${tmp_dir}" --strip-components=1 \
-  && python3 -m py_compile "${tmp_dir}/sb-user.py" "${tmp_dir}"/panel/*.py \
-  && cp -f "${tmp_dir}/sb-user.py" /etc/sing-box/sb-user.py \
-  && cp -f "${tmp_dir}/neu-library-direct-rules.csv" /etc/sing-box/neu-library-direct-rules.csv \
-  && rm -rf /etc/sing-box/panel /etc/sing-box/web \
-  && cp -r "${tmp_dir}/panel" /etc/sing-box/panel \
-  && cp -r "${tmp_dir}/web" /etc/sing-box/web \
-  && chmod 700 /etc/sing-box/sb-user.py \
-  && find /etc/sing-box/panel -type f -name '*.py' -exec chmod 644 {} + \
-  && find /etc/sing-box/web -type f -exec chmod 644 {} + \
-  && ln -sf /etc/sing-box/sb-user.py /usr/bin/sb-user \
-  && rm -rf "${tmp_dir}" \
-  && systemctl restart sb-user-web.service \
-  && /etc/sing-box/sb-user.py collect \
-  && systemctl is-active sing-box sb-user-web.service sb-user-nginx.service
-
-# 若改动了sing-box入站JSON结构且当前SSH走了代理，用systemd-run脱离当前终端重载：
-# systemd-run --on-active=1s /etc/sing-box/sb-user.py render
-```
+### 2. VPS端不断SSH热更新（子Shell防断连，先`render`后重启Web）
+完整步骤见`docs/MIGRATION_FROM_V1.md`第四章（用`( ... )`包裹`set -e`避免错误直接退出交互SSH，自动识别GitHub tar包解压目录名，并先执行`sb-user render`再重启`sb-user-web.service`）。
