@@ -140,9 +140,12 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal") as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
+                    self.assertIn("upload=", resp.headers.get("Subscription-Userinfo", ""))
                     body = resp.read().decode("utf-8")
-                    self.assertIn("🌐 订阅模式: 科学上网", body)
+                    self.assertIn("MATCH,🚀 节点选择", body)
                     self.assertNotIn("🆓 免流节点", body)
+                    self.assertNotIn("📊 本人状态", body)
+                    self.assertNotIn("    type: direct", body)
 
                 for blocked in ("campus", "clash-campus-free"):
                     with self.assertRaises(urllib.error.HTTPError) as ctx:
@@ -161,7 +164,8 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertIn("campus-free", resp.headers.get("Content-Disposition", ""))
                     body = resp.read().decode("utf-8")
                     self.assertIn("🆓 免流节点", body)
-                    self.assertIn("纯IPv6免流", body)
+                    self.assertNotIn("📊 本人状态", body)
+                    self.assertNotIn("    type: direct", body)
 
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal") as resp:
                     self.assertEqual(resp.status, 200)
@@ -172,7 +176,7 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertIn("campus-free", resp.headers.get("Content-Disposition", ""))
                     body = resp.read().decode("utf-8")
                     self.assertIn("🆓 免流节点", body)
-                    self.assertIn("纯IPv6免流", body)
+                    self.assertNotIn("📊 本人状态", body)
 
                 # Only campus enabled -> /campus & legacy 200, /normal 403
                 with contextlib.redirect_stdout(io.StringIO()):

@@ -283,8 +283,20 @@ class TestBatch2Deploy(unittest.TestCase):
                     self.assertIn("?pool=auto", admin_cfg)
                     self.assertIn("night-cn-direct:", admin_cfg)
                     self.assertIn("💬 QQ/微信分流", admin_cfg)
-                    self.assertIn("📈 流量统计", admin_cfg)
-                    self.assertIn("🖥️ 管理状态", admin_cfg)
+                    self.assertNotIn("📈 流量统计", admin_cfg)
+                    self.assertNotIn("🖥️ 管理状态", admin_cfg)
+                    self.assertNotIn("    type: direct", admin_cfg)
+                    # Primary routing group must appear first for client compatibility
+                    pg_admin = admin_cfg.split("proxy-groups:\n", 1)[1]
+                    self.assertTrue(pg_admin.lstrip().startswith("- name: 🆓 免流节点"))
+                    self.assertLess(pg_admin.index("🆓 免流节点"), pg_admin.index("♻️ 自动选择"))
+                    self.assertLess(pg_admin.index("♻️ 自动选择"), pg_admin.index("🚀 节点选择"))
+                    self.assertLess(pg_admin.index("🚀 节点选择"), pg_admin.index("💬 QQ/微信分流"))
+                    self.assertLess(pg_admin.index("💬 QQ/微信分流"), pg_admin.index("🛑 全球拦截"))
+                    pg_bob = bob_cfg.split("proxy-groups:\n", 1)[1]
+                    self.assertTrue(pg_bob.lstrip().startswith("- name: 🚀 节点选择"))
+                    self.assertLess(pg_bob.index("🚀 节点选择"), pg_bob.index("♻️ 自动选择"))
+                    self.assertLess(pg_bob.index("♻️ 自动选择"), pg_bob.index("🛑 全球拦截"))
                     self.assertIn(f"port: {admin['port']}", admin_proxies)
                     self.assertIn(f"port: {admin['tuic_port']}", admin_proxies)
                     self.assertNotIn("仅IPv6节点:", bob_cfg)

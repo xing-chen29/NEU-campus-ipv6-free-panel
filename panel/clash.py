@@ -888,6 +888,95 @@ def add_personal_status_group(
     return updated
 
 
+CAMPUS_GROUP_ORDER = (
+    "🆓 免流节点",
+    "♻️ 自动选择",
+    "🚀 节点选择",
+    "💬 QQ/微信分流",
+    "6️⃣ 国内IPv6直连",
+    "🛑 全球拦截",
+)
+NORMAL_GROUP_ORDER = (
+    "🚀 节点选择",
+    "♻️ 自动选择",
+    "🛑 全球拦截",
+)
+
+
+def reorder_proxy_groups(config: str, sub_mode: str) -> str:
+    """Reorder proxy-groups so the primary routing selector is always first.
+
+    Returns config unchanged if the proxy-groups section contains layouts this
+    sorter cannot split losslessly (flow-style items, standalone comments, or
+    non-standard child indentation).
+    """
+    section_match = re.search(
+        r"(?ms)(^proxy-groups:[ \t]*\n)(.*?)(?=^[A-Za-z0-9_-]+:[ \t]*(?:\n|$)|\Z)",
+        config,
+    )
+    if not section_match:
+        return config
+    header, body = section_match.group(1), section_match.group(2)
+    start_re = re.compile(r"(?m)^[ \t]{2}-[ \t]*name:[ \t]*(.+?)[ \t]*$")
+    starts = list(start_re.finditer(body))
+    if not starts:
+        return config
+
+    # Refuse to reorder if anything non-blank precedes the first block entry
+    # (e.g. a flow-style entry or standalone comment).
+    if body[:starts[0].start()].strip():
+        return config
+
+    def _clean_name(raw: str) -> str:
+        text = raw.strip()
+        if len(text) >= 2 and text[0] in ("'", '"'):
+            quote = text[0]
+            idx = 1
+            while idx < len(text):
+                if quote == '"' and text[idx] == "\\" and idx + 1 < len(text):
+                    idx += 2
+                    continue
+                if quote == "'" and text[idx] == "'" and idx + 1 < len(text) and text[idx + 1] == "'":
+                    idx += 2
+                    continue
+                if text[idx] == quote:
+                    inner = text[1:idx]
+                    return inner.replace('\\"', '"') if quote == '"' else inner.replace("''", "'")
+                idx += 1
+        return re.sub(r"[ \t]+#.*$", "", text).strip()
+
+    parsed: list[tuple[int, str, str]] = []
+    for idx, match in enumerate(starts):
+        end = starts[idx + 1].start() if idx + 1 < len(starts) else len(body)
+        block = body[match.start():end]
+        for line in block.splitlines()[1:]:
+            if not line.strip():
+                continue
+            # Bail out rather than drop lines on non-standard indent (e.g. 2-space lists/comments).
+            if not re.match(r"^[ \t]{4,}", line):
+                return config
+        parsed.append((idx, _clean_name(match.group(1)), block.rstrip("\n") + "\n"))
+
+    desired = CAMPUS_GROUP_ORDER if sub_mode != "normal" else NORMAL_GROUP_ORDER
+    last_group = "🛑 全球拦截"
+    order_index = {name: idx for idx, name in enumerate(desired)}
+    unknown_rank = len(desired) - (1 if last_group in order_index else 0)
+
+    def _sort_key(item: tuple[int, str, str]) -> tuple[int, int]:
+        pos, name, _block = item
+        if name == last_group:
+            return (len(desired) + 1, pos)
+        if name in order_index:
+            return (order_index[name], pos)
+        return (unknown_rank, pos)
+
+    parsed.sort(key=_sort_key)
+    new_body = "".join(block for _idx, _name, block in parsed)
+    trailing = "\n" if body.endswith("\n\n") else ""
+    replacement = f"{header}{new_body}{trailing}"
+    return config[:section_match.start()] + replacement + config[section_match.end():]
+
+
 def _render_user_clash_config(
     conn: sqlite3.Connection,
     row: sqlite3.Row,
@@ -923,10 +1012,17 @@ def _render_user_clash_config(
         else rt.user_effective_cn_ipv6_domains(conn, row, direct_rules_cfg)
     )
     config = rt.inline_cn_ipv6_rules(config, cn_ipv6_domains)
-    config = rt.add_usage_proxy_group(config, row, everyone, monthly_quota)
-    config = add_personal_status_group(config, conn, row, sub_mode)
     for group_hook in EXTRA_PROXY_GROUP_HOOKS:
         config = group_hook(config, conn, row, sub_mode)
+    # Keep routing groups cleanly ordered without fake status/traffic placeholder nodes.
+    config = reorder_proxy_groups(config, sub_mode)
+    # Emit an explicit empty list instead of YAML null when no direct proxies are injected.
+    config = re.sub(
+        r"(?m)^proxies:[ \t]*\n(?=[ \t]*(?:[A-Za-z0-9_-]+:|\Z))",
+        "proxies: []\n",
+        config,
+        count=1,
+    )
     return config
 
 
@@ -973,6 +1069,7 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
 __all__ = [
     'EXTERNAL_NODE_HOOKS', 'EXTRA_PROXY_GROUP_HOOKS', 'PERSONAL_STATUS_GROUP_NAME',
     'ADMIN_STATUS_GROUP_NAME', 'ADMIN_TRAFFIC_GROUP_NAME',
+    'CAMPUS_GROUP_ORDER', 'NORMAL_GROUP_ORDER', 'reorder_proxy_groups',
     '_fmt_gb_1dp', '_fmt_compact_traffic', 'build_personal_status_items', 'add_personal_status_group',
     'subscription_usage', 'subscription_userinfo_header', 'subscription_content_disposition',
     'usage_status', 'base_proxy_lines', 'base_hy2_proxy_lines',

@@ -227,29 +227,101 @@ class TestBatch1Features(unittest.TestCase):
             alice_cfg = (db.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
             bob_cfg = (db.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
-            self.assertIn('name: "📊 本人状态"', alice_cfg)
-            self.assertIn("    type: direct", alice_cfg)
-            self.assertNotIn("server: 127.0.0.1\n    port: 1", alice_cfg)
-            self.assertIn("📡 当前接入: 纯IPv6免流", alice_cfg)
-            self.assertIn("🌙 夜间直连:", alice_cfg)
-            self.assertIn("📈 本月已用: 3.6G / 50G", alice_cfg)
-            self.assertIn("📅 有效期: 2027-06-30", alice_cfg)
+            # Status/traffic placeholder groups are no longer injected into rendered YAML.
+            for removed_group in ("📊 本人状态", "🖥️ 管理状态", "📊 整体流量检测", "📈 流量统计"):
+                self.assertNotIn(removed_group, alice_cfg)
+                self.assertNotIn(removed_group, bob_cfg)
+            self.assertNotIn("    type: direct", alice_cfg)
+            self.assertNotIn("    type: direct", bob_cfg)
+            self.assertIn("proxies: []\n", bob_cfg)
 
-            self.assertIn('name: "📊 本人状态"', bob_cfg)
-            self.assertIn("🌐 订阅模式: 科学上网", bob_cfg)
-            self.assertIn("📡 当前接入: IPv4", bob_cfg)
-            self.assertNotIn("⚠️ 警告: 检测到IPv4流量!", bob_cfg)
-            self.assertNotIn("夜间直连", bob_cfg)
-            self.assertIn("📈 本月已用: 10.5G / 100G", bob_cfg)
-            self.assertIn("📅 有效期: 2027-12-31", bob_cfg)
+            # Campus ordering: 🆓 免流节点 -> ♻️ 自动选择 -> 💬 QQ/微信分流
+            self.assertLess(alice_cfg.index("🆓 免流节点"), alice_cfg.index("♻️ 自动选择"))
+            self.assertLess(alice_cfg.index("♻️ 自动选择"), alice_cfg.index("💬 QQ/微信分流"))
+
+            # Helper function still computes accurate role/mode status items
+            alice = db.get_user(conn, "alice")
+            bob = db.get_user(conn, "bob")
+            alice_items = clash.build_personal_status_items(conn, alice, "campus")
+            bob_items = clash.build_personal_status_items(conn, bob, "normal")
+            self.assertIn("📡 当前接入: 纯IPv6免流", alice_items)
+            self.assertIn("📈 本月已用: 3.6G / 50G", alice_items)
+            self.assertIn("📅 有效期: 2027-06-30", alice_items)
+            self.assertIn("🌐 订阅模式: 科学上网", bob_items)
+            self.assertIn("📡 当前接入: IPv4", bob_items)
+            self.assertFalse(any("警告" in s for s in bob_items))
 
             netops.update_access_stacks(
                 {int(alice["id"]): {"v4": 1024, "v6": 2048}},
                 [int(alice["id"])],
             )
-            clash.render_subscriptions(conn)
-            alice_leak_cfg = (db.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            self.assertIn("⚠️ 警告: 检测到IPv4流量!", alice_leak_cfg)
+            self.assertIn("⚠️ 警告: 检测到IPv4流量!", clash.build_personal_status_items(conn, alice, "campus"))
+
+    def test_reorder_proxy_groups_lossless_edge_cases(self) -> None:
+        # Blank line inside a group must be preserved verbatim (never drop list items).
+        with_blank = (
+            "proxy-groups:\n"
+            "  - name: 🛑 全球拦截\n"
+            "    type: select\n"
+            "    proxies:\n"
+            "\n"
+            "      - REJECT\n"
+            "  - name: 🚀 节点选择\n"
+            "    type: select\n"
+            "    proxies: [DIRECT]\n"
+            "rules:\n"
+            "  - MATCH,🚀 节点选择\n"
+        )
+        reordered = clash.reorder_proxy_groups(with_blank, "normal")
+        self.assertLess(reordered.index("🚀 节点选择"), reordered.index("🛑 全球拦截"))
+        self.assertIn("      - REJECT\n", reordered)
+
+        # Standalone comment or 2-space nested list dashes must bail out unchanged.
+        with_comment = (
+            "proxy-groups:\n"
+            "  - name: 🛑 全球拦截\n"
+            "    type: select\n"
+            "    proxies: [REJECT]\n"
+            "  # keep this comment\n"
+            "  - name: 🚀 节点选择\n"
+            "    type: select\n"
+            "    proxies: [DIRECT]\n"
+            "rules:\n"
+            "  - MATCH,🚀 节点选择\n"
+        )
+        self.assertEqual(clash.reorder_proxy_groups(with_comment, "normal"), with_comment)
+
+        two_space_list = (
+            "proxy-groups:\n"
+            "  - name: 🛑 全球拦截\n"
+            "    type: select\n"
+            "    proxies:\n"
+            "  - REJECT\n"
+            "  - name: 🚀 节点选择\n"
+            "    type: select\n"
+            "    proxies:\n"
+            "  - DIRECT\n"
+            "rules:\n"
+            "  - MATCH,🚀 节点选择\n"
+        )
+        self.assertEqual(clash.reorder_proxy_groups(two_space_list, "normal"), two_space_list)
+
+        # Inline comments after group names still sort properly.
+        inline_comment = (
+            'proxy-groups:\n'
+            '  - name: "🛑 全球拦截" # block\n'
+            '    type: select\n'
+            '    proxies: [REJECT]\n'
+            '  - name: 🚀 节点选择 # main\n'
+            '    type: select\n'
+            '    proxies: [DIRECT]\n'
+            'rules:\n'
+            '  - MATCH,🚀 节点选择\n'
+        )
+        ic_out = clash.reorder_proxy_groups(inline_comment, "normal")
+        self.assertLess(ic_out.index("🚀 节点选择"), ic_out.index("🛑 全球拦截"))
+        self.assertIn('# block\n', ic_out)
+        self.assertIn('# main\n', ic_out)
 
     def test_collector_thread_memory_sample_and_graceful_flush(self) -> None:
         with contextlib.closing(db.connect()) as conn:
