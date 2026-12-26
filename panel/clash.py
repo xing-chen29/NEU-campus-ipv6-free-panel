@@ -43,12 +43,20 @@ from . import _runtime
 from ._runtime import rt
 from .db import ManagerError, WebRequestError
 
-def subscription_usage(row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int) -> dict[str, object]:
+def subscription_usage(
+    row: sqlite3.Row,
+    everyone: list[sqlite3.Row],
+    server_quota: int,
+    server_usage: tuple[int, int] | None = None,
+) -> dict[str, object]:
     is_admin = bool(row["is_admin"])
     shared = is_admin or row["quota_bytes"] == 0
     if is_admin:
-        upload = sum(item["upload_bytes"] for item in everyone)
-        download = sum(item["download_bytes"] for item in everyone)
+        if server_usage is not None:
+            upload, download = int(server_usage[0]), int(server_usage[1])
+        else:
+            upload = sum(item["upload_bytes"] for item in everyone)
+            download = sum(item["download_bytes"] for item in everyone)
         total = server_quota
     elif row["quota_bytes"] == 0:
         upload = row["upload_bytes"]
@@ -69,8 +77,13 @@ def subscription_usage(row: sqlite3.Row, everyone: list[sqlite3.Row], server_quo
     }
 
 
-def subscription_userinfo_header(row: sqlite3.Row, everyone: list[sqlite3.Row], server_quota: int) -> str:
-    usage = rt.subscription_usage(row, everyone, server_quota)
+def subscription_userinfo_header(
+    row: sqlite3.Row,
+    everyone: list[sqlite3.Row],
+    server_quota: int,
+    server_usage: tuple[int, int] | None = None,
+) -> str:
+    usage = rt.subscription_usage(row, everyone, server_quota, server_usage=server_usage)
     header = (
         f"upload={usage['upload_bytes']}; download={usage['download_bytes']}; "
         f"total={usage['total_bytes']}"

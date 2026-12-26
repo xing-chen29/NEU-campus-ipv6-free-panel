@@ -62,6 +62,8 @@ def collect_usage(
     users = rt.active_users(conn)
     rt.update_access_stacks(rt._last_family_counters, [int(row["id"]) for row in users])
     wrote_usage = False
+    server_delta_up = 0
+    server_delta_down = 0
     today_cn = rt.today_cn_str()
     for row in users:
         current = counters.get(row["id"], {"up": 0, "down": 0})
@@ -77,6 +79,8 @@ def collect_usage(
             (delta_up, delta_down, current["up"], current["down"], rt.now_iso(), row["id"]),
         )
         if delta_up > 0 or delta_down > 0:
+            server_delta_up += delta_up
+            server_delta_down += delta_down
             conn.execute(
                 """INSERT INTO daily_usage(day, user_id, upload_bytes, download_bytes)
                    VALUES (?, ?, ?, ?)
@@ -86,6 +90,8 @@ def collect_usage(
                 (today_cn, row["id"], delta_up, delta_down),
             )
         wrote_usage = True
+    if server_delta_up > 0 or server_delta_down > 0:
+        rt.add_server_cycle_usage(conn, server_delta_up, server_delta_down)
     if wrote_usage:
         conn.commit()
     if enforce_policy:
@@ -336,10 +342,11 @@ def web_user_payload(
     everyone: list[sqlite3.Row],
     monthly_quota: int,
     speed_bps: int | None = None,
+    server_usage: tuple[int, int] | None = None,
 ) -> dict[str, object]:
     used = row["upload_bytes"] + row["download_bytes"]
     quota = row["quota_bytes"]
-    display = rt.subscription_usage(row, everyone, monthly_quota)
+    display = rt.subscription_usage(row, everyone, monthly_quota, server_usage=server_usage)
     access_stack, last_access_stack = rt.get_user_access_stack(int(row["id"]))
     direct_groups_raw = (
         row["direct_rule_groups"]
@@ -391,9 +398,11 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
     rows = rt.all_users(conn)
     total_speed, speeds = rt.measure_speeds(rows)
     monthly_quota = rt.server_monthly_quota(conn)
-    total_up = sum(row["upload_bytes"] for row in rows)
-    total_down = sum(row["download_bytes"] for row in rows)
+    server_up, server_down = rt.server_cycle_usage(conn)
+    total_up = server_up
+    total_down = server_down
     total_used = total_up + total_down
+    server_usage = (server_up, server_down)
     return {
         "admin": admin["username"],
         "refreshed_at": rt.now_iso(),
@@ -419,7 +428,9 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
             "speed_bps": total_speed,
         },
         "users": [
-            rt.web_user_payload(row, rows, monthly_quota, speeds.get(int(row["id"])))
+            rt.web_user_payload(
+                row, rows, monthly_quota, speeds.get(int(row["id"])), server_usage=server_usage
+            )
             for row in rows
         ],
     }

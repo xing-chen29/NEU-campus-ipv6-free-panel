@@ -53,6 +53,12 @@ SERVER_QUOTA_META_KEY = "server_monthly_quota_bytes"
 TRAFFIC_MONTH_META_KEY = "traffic_cycle_month"
 
 
+SERVER_CYCLE_UPLOAD_META_KEY = "server_cycle_upload_bytes"
+
+
+SERVER_CYCLE_DOWNLOAD_META_KEY = "server_cycle_download_bytes"
+
+
 BILLING_RESET_DAY_META_KEY = "billing_reset_day"
 
 
@@ -499,6 +505,7 @@ def current_billing_cycle(conn: sqlite3.Connection) -> str:
 
 def set_billing_reset_day(conn: sqlite3.Connection, day: int) -> None:
     valid_day = rt.parse_billing_reset_day(day)
+    new_cycle = rt.billing_cycle_start(valid_day)
     conn.execute(
         "INSERT INTO meta(key,value) VALUES (?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -508,7 +515,12 @@ def set_billing_reset_day(conn: sqlite3.Connection, day: int) -> None:
     conn.execute(
         "INSERT INTO meta(key,value) VALUES (?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (rt.TRAFFIC_MONTH_META_KEY, rt.billing_cycle_start(valid_day)),
+        (rt.TRAFFIC_MONTH_META_KEY, new_cycle),
+    )
+    # Keep users following the server cycle aligned so they do not reset immediately.
+    conn.execute(
+        "UPDATE users SET traffic_cycle_start=? WHERE is_admin=1 OR expires_at=''",
+        (new_cycle,),
     )
     conn.commit()
 
@@ -743,39 +755,219 @@ def set_server_monthly_quota(conn: sqlite3.Connection, quota_bytes: int) -> None
     conn.commit()
 
 
-def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
-    """Reset monthly usage once when the UTC+8 billing cycle changes.
+def server_cycle_usage(conn: sqlite3.Connection) -> tuple[int, int]:
+    """Return (upload_bytes, download_bytes) accumulated in the current server billing cycle."""
+    rows = conn.execute(
+        "SELECT key, value FROM meta WHERE key IN (?, ?)",
+        (rt.SERVER_CYCLE_UPLOAD_META_KEY, rt.SERVER_CYCLE_DOWNLOAD_META_KEY),
+    ).fetchall()
+    values = {str(r["key"]): r["value"] for r in rows}
 
-    Returns (rolled_over, users_state_changed).
-    """
-    current = rt.current_billing_cycle(conn)
-    row = conn.execute("SELECT value FROM meta WHERE key=?", (rt.TRAFFIC_MONTH_META_KEY,)).fetchone()
-    previous = row["value"] if row is not None else current
-    if previous == current:
-        return False, False
-    stamp = rt.now_iso()
-    today = rt.today_cn_str()
-    conn.execute(
-        """UPDATE users SET upload_bytes=0,download_bytes=0,
-           last_upload_counter=0,last_download_counter=0,updated_at=?""",
-        (stamp,),
+    def _parse(raw: object) -> int:
+        try:
+            num = int(raw) if raw is not None else 0
+        except (TypeError, ValueError):
+            num = 0
+        return max(num, 0)
+
+    return (
+        _parse(values.get(rt.SERVER_CYCLE_UPLOAD_META_KEY)),
+        _parse(values.get(rt.SERVER_CYCLE_DOWNLOAD_META_KEY)),
     )
-    # Auto-reenable ONLY non-admin users disabled due to quota who are not expired.
-    cursor = conn.execute(
-        """UPDATE users SET enabled=1, disabled_reason='', updated_at=?
-           WHERE is_admin=0 AND enabled=0 AND disabled_reason='quota'
-             AND (expires_at='' OR expires_at>=?)""",
-        (stamp, today),
-    )
-    reenabled = cursor.rowcount > 0
+
+
+def set_server_cycle_usage(
+    conn: sqlite3.Connection, upload_bytes: int, download_bytes: int
+) -> None:
+    up_val = max(int(upload_bytes), 0)
+    down_val = max(int(download_bytes), 0)
     conn.execute(
         "INSERT INTO meta(key,value) VALUES (?,?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (rt.TRAFFIC_MONTH_META_KEY, current),
+        (rt.SERVER_CYCLE_UPLOAD_META_KEY, str(up_val)),
     )
-    conn.commit()
-    rt.sync_counter_rules(conn)
-    return True, reenabled
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (rt.SERVER_CYCLE_DOWNLOAD_META_KEY, str(down_val)),
+    )
+
+
+def add_server_cycle_usage(
+    conn: sqlite3.Connection, delta_up: int, delta_down: int
+) -> None:
+    up_inc = max(int(delta_up), 0)
+    down_inc = max(int(delta_down), 0)
+    if up_inc == 0 and down_inc == 0:
+        return
+    cur_up, cur_down = rt.server_cycle_usage(conn)
+    rt.set_server_cycle_usage(conn, cur_up + up_inc, cur_down + down_inc)
+
+
+def init_server_cycle_usage_if_missing(conn: sqlite3.Connection) -> None:
+    existing = {
+        str(r["key"])
+        for r in conn.execute(
+            "SELECT key FROM meta WHERE key IN (?, ?)",
+            (rt.SERVER_CYCLE_UPLOAD_META_KEY, rt.SERVER_CYCLE_DOWNLOAD_META_KEY),
+        ).fetchall()
+    }
+    if (
+        rt.SERVER_CYCLE_UPLOAD_META_KEY in existing
+        and rt.SERVER_CYCLE_DOWNLOAD_META_KEY in existing
+    ):
+        return
+    cycle_start = rt.current_billing_cycle(conn)
+    daily_row = conn.execute(
+        "SELECT COUNT(*) AS cnt, COALESCE(SUM(upload_bytes), 0) AS up, "
+        "COALESCE(SUM(download_bytes), 0) AS down FROM daily_usage WHERE day >= ?",
+        (cycle_start,),
+    ).fetchone()
+    if daily_row is not None and int(daily_row["cnt"]) > 0:
+        init_up = int(daily_row["up"])
+        init_down = int(daily_row["down"])
+    else:
+        users_row = conn.execute(
+            "SELECT COALESCE(SUM(upload_bytes), 0) AS up, "
+            "COALESCE(SUM(download_bytes), 0) AS down FROM users"
+        ).fetchone()
+        init_up = int(users_row["up"]) if users_row is not None else 0
+        init_down = int(users_row["down"]) if users_row is not None else 0
+    if rt.SERVER_CYCLE_UPLOAD_META_KEY not in existing:
+        conn.execute(
+            "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+            (rt.SERVER_CYCLE_UPLOAD_META_KEY, str(max(init_up, 0))),
+        )
+    if rt.SERVER_CYCLE_DOWNLOAD_META_KEY not in existing:
+        conn.execute(
+            "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+            (rt.SERVER_CYCLE_DOWNLOAD_META_KEY, str(max(init_down, 0))),
+        )
+
+
+def user_cycle_start_for_expiry(
+    conn: sqlite3.Connection, expires_at: str, *, is_admin: bool = False, today: dt.date | None = None
+) -> str:
+    """Return the UTC+8 cycle start date (YYYY-MM-DD) for a user given their expires_at."""
+    if is_admin or not expires_at:
+        if today is None:
+            return rt.current_billing_cycle(conn)
+        return rt.billing_cycle_start(rt.billing_reset_day(conn), today)
+    try:
+        reset_day = dt.date.fromisoformat(expires_at).day
+    except ValueError:
+        if today is None:
+            return rt.current_billing_cycle(conn)
+        return rt.billing_cycle_start(rt.billing_reset_day(conn), today)
+    return rt.billing_cycle_start(reset_day, today)
+
+
+def should_reset_user_cycle(
+    is_admin: bool, expires_at: str, target_cycle: str, prev_cycle: str
+) -> bool:
+    """Determine whether a user with an explicit expires_at should roll over."""
+    if not prev_cycle or target_cycle <= prev_cycle:
+        return False
+    # Never reset in the final expiry month (or after expiry) so the user does not
+    # gain a fresh full quota on their last valid day.
+    if not is_admin and expires_at and target_cycle >= expires_at:
+        return False
+    return True
+
+
+def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
+    """Reset server and per-user usage when their respective UTC+8 billing cycles advance.
+
+    - Admins and non-admin users without expires_at follow the server billing_reset_day.
+    - Non-admin users with expires_at use expires_at.day (short-month clamped) as their
+      monthly reset day, and skip reset in their final expiry month (target_cycle >= expires_at).
+    - Server monthly counters reset only when the server billing cycle advances.
+
+    Returns (rolled_over, users_state_changed).
+    """
+    server_cycle = rt.current_billing_cycle(conn)
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (rt.TRAFFIC_MONTH_META_KEY,)).fetchone()
+    prev_server_cycle = row["value"] if row is not None else server_cycle
+    server_rolled_over = prev_server_cycle != server_cycle
+
+    stamp = rt.now_iso()
+    today = rt.today_cn_str()
+    today_date = dt.date.fromisoformat(today) if rt.DATE_RE.fullmatch(today) else rt.now_cn().date()
+    user_rolled_over = False
+    reenabled = False
+    db_changed = False
+
+    for u in rt.all_users(conn):
+        is_admin = bool(u["is_admin"])
+        expires_at = "" if is_admin else (u["expires_at"] or "")
+        if expires_at:
+            target_cycle = rt.user_cycle_start_for_expiry(
+                conn, expires_at, is_admin=False, today=today_date
+            )
+        else:
+            target_cycle = server_cycle
+        prev_user_cycle = (
+            (u["traffic_cycle_start"] if "traffic_cycle_start" in u.keys() else "") or ""
+        )
+
+        if not expires_at:
+            # Follow server billing cycle (also honors legacy tests mutating meta only).
+            if not prev_user_cycle:
+                prev_user_cycle = prev_server_cycle
+            should_reset = server_rolled_over or (prev_user_cycle < target_cycle)
+        else:
+            if not prev_user_cycle:
+                # Legacy row without cycle marker: backfill without zeroing usage.
+                conn.execute(
+                    "UPDATE users SET traffic_cycle_start=?, updated_at=? WHERE id=?",
+                    (target_cycle, stamp, u["id"]),
+                )
+                db_changed = True
+                continue
+            should_reset = rt.should_reset_user_cycle(
+                is_admin, expires_at, target_cycle, prev_user_cycle
+            )
+
+        if should_reset:
+            conn.execute(
+                """UPDATE users SET upload_bytes=0, download_bytes=0,
+                   traffic_cycle_start=?, updated_at=? WHERE id=?""",
+                (target_cycle, stamp, u["id"]),
+            )
+            user_rolled_over = True
+            db_changed = True
+            if (
+                not is_admin
+                and not u["enabled"]
+                and u["disabled_reason"] == "quota"
+                and (not expires_at or expires_at >= today)
+            ):
+                conn.execute(
+                    "UPDATE users SET enabled=1, disabled_reason='', updated_at=? WHERE id=?",
+                    (stamp, u["id"]),
+                )
+                reenabled = True
+        elif not expires_at and prev_user_cycle != target_cycle:
+            conn.execute(
+                "UPDATE users SET traffic_cycle_start=?, updated_at=? WHERE id=?",
+                (target_cycle, stamp, u["id"]),
+            )
+            db_changed = True
+
+    if server_rolled_over:
+        rt.set_server_cycle_usage(conn, 0, 0)
+        conn.execute(
+            "INSERT INTO meta(key,value) VALUES (?,?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (rt.TRAFFIC_MONTH_META_KEY, server_cycle),
+        )
+        db_changed = True
+
+    if db_changed:
+        conn.commit()
+    if server_rolled_over:
+        rt.sync_counter_rules(conn)
+    return (server_rolled_over or user_rolled_over), reenabled
 
 
 def enforce_user_policies(conn: sqlite3.Connection) -> tuple[bool, list[int]]:
@@ -836,6 +1028,6 @@ def maybe_recover_user(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     conn.commit()
     return True
 
-__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
+__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'SERVER_CYCLE_UPLOAD_META_KEY', 'SERVER_CYCLE_DOWNLOAD_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'server_cycle_usage', 'set_server_cycle_usage', 'add_server_cycle_usage', 'init_server_cycle_usage_if_missing', 'user_cycle_start_for_expiry', 'should_reset_user_cycle', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
 
 _runtime.register_module('policy', sys.modules[__name__], __all__)

@@ -108,13 +108,14 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         up_mbps = rt.parse_speed_mbps(getattr(args, "up_mbps", 0), "上传上限")
     enabled = 0 if (not is_admin and expires_at and rt.today_cn_str() > expires_at) else 1
     disabled_reason = "expired" if enabled == 0 else ""
+    traffic_cycle_start = rt.user_cycle_start_for_expiry(conn, expires_at, is_admin=bool(is_admin))
     stamp = rt.now_iso()
     try:
         conn.execute(
             """INSERT INTO users
                (username,is_admin,token,password,port,quota_bytes,enabled,disabled_reason,
-                note,expires_at,sub_mode,allowed_modes,assigned_ips,down_mbps,up_mbps,priority,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                note,expires_at,traffic_cycle_start,sub_mode,allowed_modes,assigned_ips,down_mbps,up_mbps,priority,created_at,updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 args.username,
                 is_admin,
@@ -126,6 +127,7 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
                 disabled_reason,
                 note,
                 expires_at,
+                traffic_cycle_start,
                 sub_mode,
                 allowed_modes_str,
                 json.dumps(assigned_ips, separators=(",", ":")),
@@ -197,16 +199,17 @@ def cmd_list(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     rows = rt.all_users(conn)
     if getattr(args, "json", False):
         monthly_quota = rt.server_monthly_quota(conn)
+        server_usage = rt.server_cycle_usage(conn)
         payload = {
             "traffic_month": rt.current_billing_cycle(conn),
             "server_monthly_quota_bytes": monthly_quota,
             "totals": {
                 "user_count": len(rows),
-                "upload_bytes": sum(int(r["upload_bytes"]) for r in rows),
-                "download_bytes": sum(int(r["download_bytes"]) for r in rows),
-                "used_bytes": sum(int(r["upload_bytes"]) + int(r["download_bytes"]) for r in rows),
+                "upload_bytes": server_usage[0],
+                "download_bytes": server_usage[1],
+                "used_bytes": server_usage[0] + server_usage[1],
             },
-            "users": [rt.web_user_payload(r, rows, monthly_quota) for r in rows],
+            "users": [rt.web_user_payload(r, rows, monthly_quota, server_usage=server_usage) for r in rows],
         }
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return
@@ -226,7 +229,8 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     if getattr(args, "json", False):
         rows = rt.all_users(conn)
         monthly_quota = rt.server_monthly_quota(conn)
-        payload = rt.web_user_payload(row, rows, monthly_quota)
+        server_usage = rt.server_cycle_usage(conn)
+        payload = rt.web_user_payload(row, rows, monthly_quota, server_usage=server_usage)
         payload["password"] = row["password"]
         if row["tuic_port"] and rt.find_base_tuic_config() is not None:
             payload["tuic_uuid"] = rt.tuic_uuid(row)
@@ -307,8 +311,8 @@ def cmd_delete(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
         successor = conn.execute("SELECT id FROM users WHERE id<>? ORDER BY id LIMIT 1", (row["id"],)).fetchone()
         if successor is not None:
             conn.execute(
-                "UPDATE users SET is_admin=1,priority='admin',expires_at='',down_mbps=0,up_mbps=0,assigned_ips='[]',updated_at=? WHERE id=?",
-                (rt.now_iso(), successor["id"]),
+                "UPDATE users SET is_admin=1,priority='admin',expires_at='',traffic_cycle_start=?,down_mbps=0,up_mbps=0,assigned_ips='[]',updated_at=? WHERE id=?",
+                (rt.current_billing_cycle(conn), rt.now_iso(), successor["id"]),
             )
     conn.execute("DELETE FROM users WHERE id=?", (row["id"],))
     conn.commit()

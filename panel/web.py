@@ -271,7 +271,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         raise WebRequestError(404, "订阅文件不存在，请运行 sb-user render。")
                     headers = {
                         "Subscription-Userinfo": rt.subscription_userinfo_header(
-                            row, everyone, monthly_quota
+                            row, everyone, monthly_quota, server_usage=rt.server_cycle_usage(conn)
                         ),
                         "Profile-Update-Interval": "1",
                     }
@@ -725,7 +725,13 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                         if "note" in data:
                             updates["note"] = rt.parse_note(data.get("note"))
                         if "expires_at" in data:
-                            updates["expires_at"] = rt.parse_expires_at(data.get("expires_at"))
+                            new_expires_at = rt.parse_expires_at(data.get("expires_at"))
+                            updates["expires_at"] = new_expires_at
+                            if new_expires_at != (row["expires_at"] or ""):
+                                # Preserve current usage when changing expiry; new reset day takes effect next cycle.
+                                updates["traffic_cycle_start"] = rt.user_cycle_start_for_expiry(
+                                    conn, new_expires_at, is_admin=False
+                                )
                         if "allowed_modes" in data:
                             parsed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
                             updates["allowed_modes"] = rt.format_allowed_modes(parsed_modes)

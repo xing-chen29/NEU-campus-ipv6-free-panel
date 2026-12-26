@@ -163,6 +163,7 @@ def connect() -> sqlite3.Connection:
             disabled_reason TEXT NOT NULL DEFAULT '',
             note TEXT NOT NULL DEFAULT '',
             expires_at TEXT NOT NULL DEFAULT '',
+            traffic_cycle_start TEXT NOT NULL DEFAULT '',
             sub_mode TEXT NOT NULL DEFAULT 'campus' CHECK (sub_mode IN ('campus', 'normal')),
             allowed_modes TEXT NOT NULL DEFAULT 'campus',
             direct_rule_groups TEXT NOT NULL DEFAULT '["cn_papers","en_papers","campus_common","custom","direct_ips","cn_ipv6"]',
@@ -226,6 +227,10 @@ def connect() -> sqlite3.Connection:
     _add_column_if_missing(
         "expires_at",
         "ALTER TABLE users ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''",
+    )
+    _add_column_if_missing(
+        "traffic_cycle_start",
+        "ALTER TABLE users ADD COLUMN traffic_cycle_start TEXT NOT NULL DEFAULT ''",
     )
     _add_column_if_missing(
         "sub_mode",
@@ -361,6 +366,18 @@ def connect() -> sqlite3.Connection:
                 "UPDATE meta SET value=? WHERE key=?",
                 (cycle_id, rt.TRAFFIC_MONTH_META_KEY),
             )
+    # Backfill per-user cycle start markers for legacy rows without zeroing usage.
+    for urow in conn.execute(
+        "SELECT id, is_admin, expires_at FROM users WHERE traffic_cycle_start=''"
+    ).fetchall():
+        user_cycle = rt.user_cycle_start_for_expiry(
+            conn, urow["expires_at"] or "", is_admin=bool(urow["is_admin"])
+        )
+        conn.execute(
+            "UPDATE users SET traffic_cycle_start=? WHERE id=?",
+            (user_cycle, urow["id"]),
+        )
+    rt.init_server_cycle_usage_if_missing(conn)
     conn.commit()
     try:
         os.chmod(rt.DB_PATH, 0o600)
