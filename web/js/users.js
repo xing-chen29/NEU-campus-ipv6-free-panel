@@ -205,8 +205,69 @@ export function updateNetBadge(container, user) {
   }
 }
 
+function fmtShortDate(ymd) {
+  if (!ymd) return '';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(ymd));
+  if (!m) return String(ymd);
+  return `${Number(m[2])}/${Number(m[3])}`;
+}
+
+function usageLabels(user) {
+  const hasExpiry = !user.is_admin && Boolean(user.expires_at);
+  const isShared = Boolean(user.uses_server_quota);
+  const resetSource = user.reset_source || (hasExpiry ? 'expires_at' : 'server');
+  const nextReset = fmtShortDate(user.next_reset_date);
+  const expShort = fmtShortDate(user.expires_at);
+  const rem = formatBytes(user.display_remaining_bytes);
+
+  if (!hasExpiry && isShared) {
+    return {
+      quotaLeft: nextReset
+        ? `共享池本月已用（跟随服务器${nextReset}重置）`
+        : '共享池本月已用',
+      statLabel: '本月已用',
+      tableSub: nextReset
+        ? `共享服务器月流量 · ${nextReset}重置 · 可用 ${rem}`
+        : `共享服务器月流量 · 可用 ${rem}`
+    };
+  }
+  if (!hasExpiry && !isShared) {
+    return {
+      quotaLeft: nextReset ? `本月已用（${nextReset}重置）` : '本月已用',
+      statLabel: '本月已用',
+      tableSub: nextReset
+        ? `个人限额 · ${nextReset}重置 · 可用 ${rem}`
+        : `个人限额 · 可用 ${rem}`
+    };
+  }
+  const expiryOnly = resetSource === 'expiry_only' || !nextReset;
+  if (hasExpiry && !isShared) {
+    const suffix = expiryOnly
+      ? (expShort ? `${expShort}到期` : '到期前不重置')
+      : `${nextReset}重置`;
+    return {
+      quotaLeft: `本期已用（${suffix}）`,
+      statLabel: '本期已用',
+      tableSub: expiryOnly
+        ? `个人限额 · ${suffix} · 可用 ${rem}`
+        : `个人限额 · 本期${nextReset}重置 · 可用 ${rem}`
+    };
+  }
+  const suffix = expiryOnly
+    ? (expShort ? `共享池 · ${expShort}到期` : '共享池')
+    : `共享池 · ${nextReset}重置`;
+  return {
+    quotaLeft: `本期已用（${suffix}）`,
+    statLabel: '本期已用',
+    tableSub: expiryOnly
+      ? `${suffix} · 可用 ${rem}`
+      : `共享池 · 本期${nextReset}重置 · 可用 ${rem}`
+  };
+}
+
 export function fillUserNode(container, user) {
   const q = quotaParts(user);
+  const labels = usageLabels(user);
   const setTxt = (field, val) => {
     const el = container.querySelector(`[data-field="${field}"]`);
     if (el) el.textContent = val;
@@ -217,15 +278,14 @@ export function fillUserNode(container, user) {
   setTxt('download', formatBytes(user.download_bytes));
   setTxt('updown', `${formatBytes(user.upload_bytes)} / ${formatBytes(user.download_bytes)}`);
   setTxt('used', formatBytes(user.used_bytes));
-  setTxt('quota-left', user.uses_server_quota
-    ? `共享池已用 ${formatBytes(q.used)}`
-    : `本月已用 ${formatBytes(q.used)}`);
+  setTxt('used-label', labels.statLabel);
+  setTxt('quota-left', `${labels.quotaLeft} ${formatBytes(q.used)}`);
   setTxt('quota-right', user.uses_server_quota
     ? `共享 ${formatBytes(q.total)} · 剩余 ${formatBytes(user.display_remaining_bytes)}`
     : `限额 ${formatBytes(q.total)} · 剩余 ${formatBytes(user.display_remaining_bytes)}`);
   setTxt('t-quota-used', formatBytes(q.used));
   setTxt('t-quota-total', formatBytes(q.total));
-  setTxt('t-quota-sub', `${user.uses_server_quota ? '共享服务器月流量' : '个人限额'} · 可用 ${formatBytes(user.display_remaining_bytes)}`);
+  setTxt('t-quota-sub', labels.tableSub);
   const bar = container.querySelector('[data-field="bar"]');
   if (bar) {
     bar.style.width = `${q.pct.toFixed(2)}%`;
@@ -300,7 +360,7 @@ export function renderUsers() {
             <div><span>实时速度</span><strong data-field="speed">—</strong></div>
             <div><span>上传</span><strong data-field="upload">—</strong></div>
             <div><span>下载</span><strong data-field="download">—</strong></div>
-            <div><span>本月已用</span><strong data-field="used">—</strong></div>
+            <div><span data-field="used-label">本月已用</span><strong data-field="used">—</strong></div>
           </div>
           <div>
             <div class="v-label" style="font-size:11px">
@@ -389,7 +449,7 @@ export function renderUsers() {
         <div><span>实时速度</span><strong data-field="speed">—</strong></div>
         <div><span>上传</span><strong data-field="upload">—</strong></div>
         <div><span>下载</span><strong data-field="download">—</strong></div>
-        <div><span>个人已用</span><strong data-field="used">—</strong></div>
+        <div><span data-field="used-label">个人已用</span><strong data-field="used">—</strong></div>
       </div>
 
       <div class="u-foot">
@@ -514,7 +574,7 @@ export function render(data) {
   syncHistoryUserOptions();
   const sig = `${state.todayCn}::${state.priorityFilter}::` + state.users.map(u => [
     u.username, u.is_admin ? 1 : 0, u.enabled ? 1 : 0, u.disabled_reason || '',
-    u.note || '', u.expires_at || '', u.sub_mode || 'campus', getAllowedModes(u).join(','),
+    u.note || '', u.expires_at || '', u.reset_source || '', u.next_reset_date || '', u.sub_mode || 'campus', getAllowedModes(u).join(','),
     u.priority || 'standard',
     (u.assigned_ips || []).join(','), u.down_mbps || 0, u.up_mbps || 0,
     u.hysteria2_port, u.tuic_port || '', u.uses_server_quota ? 1 : 0

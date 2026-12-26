@@ -176,7 +176,7 @@ rules:
         )
         web_all = index_html + "\n" + js_bundle
         self.assertTrue(list((web_dir / "css").glob("*.css")))
-        self.assertIn("个人已用</th>", index_html)
+        self.assertIn("当前周期已用</th>", index_html)
         self.assertIn("<th>总流量</th>", index_html)
         self.assertIn("实时速度</th>", index_html)
         self.assertIn('id="live-speed"', index_html)

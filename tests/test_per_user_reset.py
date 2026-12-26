@@ -415,6 +415,110 @@ class TestPerUserTrafficReset(unittest.TestCase):
             with contextlib.closing(db.connect()) as conn:
                 self.assertEqual(policy.server_cycle_usage(conn), (500, 600))
 
+    def test_user_cycle_info_variants(self) -> None:
+        with mock.patch.object(policy, "now_cn", return_value=self._now_at(2026, 12, 26)):
+            with contextlib.closing(db.connect()) as conn:
+                self._add_user(conn, "admin", "0")
+                self._add_user(conn, "srv_u", "50", expires_at="")
+                self._add_user(conn, "multi_u", "50", expires_at="2027-06-07")
+                self._add_user(conn, "final_u", "50", expires_at="2027-01-07")
+
+                admin_info = policy.user_cycle_info(conn, db.get_user(conn, "admin"))
+                srv_info = policy.user_cycle_info(conn, db.get_user(conn, "srv_u"))
+                multi_info = policy.user_cycle_info(conn, db.get_user(conn, "multi_u"))
+                final_info = policy.user_cycle_info(conn, db.get_user(conn, "final_u"))
+
+                self.assertEqual(admin_info["reset_source"], "server")
+                self.assertEqual(admin_info["next_reset_date"], "2027-01-01")
+                self.assertEqual(srv_info["reset_source"], "server")
+                self.assertEqual(srv_info["next_reset_date"], "2027-01-01")
+                self.assertEqual(multi_info["reset_source"], "expires_at")
+                self.assertEqual(multi_info["next_reset_date"], "2027-01-07")
+                self.assertEqual(final_info["reset_source"], "expiry_only")
+                self.assertEqual(final_info["next_reset_date"], "")
+
+                payload = monitor.web_users_payload(conn, db.get_user(conn, "admin"))
+                by_name = {u["username"]: u for u in payload["users"]}
+                self.assertEqual(by_name["multi_u"]["reset_source"], "expires_at")
+                self.assertEqual(by_name["multi_u"]["next_reset_date"], "2027-01-07")
+                self.assertEqual(by_name["final_u"]["reset_source"], "expiry_only")
+                self.assertEqual(by_name["final_u"]["next_reset_date"], "")
+
+    def test_sync_counter_rules_flushes_pending_deltas_before_reset(self) -> None:
+        with mock.patch.object(policy, "now_cn", return_value=self._now_at(2026, 12, 26)):
+            with contextlib.closing(db.connect()) as conn:
+                self._add_user(conn, "admin", "0")
+                self._add_user(conn, "alice", "50", expires_at="2027-06-07")
+                alice = db.get_user(conn, "alice")
+                conn.execute(
+                    "UPDATE users SET upload_bytes=100, download_bytes=200, "
+                    "last_upload_counter=10, last_download_counter=20 WHERE id=?",
+                    (alice["id"],),
+                )
+                policy.set_server_cycle_usage(conn, 100, 200)
+                conn.commit()
+
+                fake_counters = {alice["id"]: {"up": 510, "down": 1020}}
+                with mock.patch.object(netops, "read_counters", return_value=(fake_counters, set())):
+                    netops.sync_counter_rules(conn)
+
+                refreshed = db.get_user(conn, "alice")
+                # Pending deltas (500 up, 1000 down) persisted before counter baselines zeroed
+                self.assertEqual(refreshed["upload_bytes"], 600)
+                self.assertEqual(refreshed["download_bytes"], 1200)
+                self.assertEqual((refreshed["last_upload_counter"], refreshed["last_download_counter"]), (0, 0))
+                self.assertEqual(policy.server_cycle_usage(conn), (600, 1200))
+
+    def test_expired_user_renewal_resets_usage_via_web_patch(self) -> None:
+        import threading
+        import urllib.request
+
+        server = web.create_web_server(port=0, host="127.0.0.1")
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.object(policy, "now_cn", return_value=self._now_at(2027, 1, 8)):
+                with contextlib.closing(db.connect()) as conn:
+                    self._add_user(conn, "admin", "0")
+                    self._add_user(conn, "active_u", "100", expires_at="2027-06-07")
+                    self._add_user(conn, "expired_u", "100", expires_at="2027-01-07")
+                    conn.execute(
+                        "UPDATE users SET upload_bytes=?, download_bytes=? WHERE username IN ('active_u', 'expired_u')",
+                        (10 * db.GIB, 20 * db.GIB),
+                    )
+                    conn.commit()
+
+                def _patch(username: str, body: dict) -> dict:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/admin/api/users/{username}/profile",
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json", "X-SB-Admin": "1"},
+                        method="PATCH",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+
+                # Non-expired user changing expiry keeps usage
+                res1 = _patch("active_u", {"expires_at": "2027-06-20"})
+                self.assertTrue(res1["ok"])
+                # Expired user renewing to future date resets usage and re-enables
+                res2 = _patch("expired_u", {"expires_at": "2027-02-07"})
+                self.assertTrue(res2["ok"])
+
+                with contextlib.closing(db.connect()) as conn:
+                    active_u = db.get_user(conn, "active_u")
+                    expired_u = db.get_user(conn, "expired_u")
+                    self.assertEqual((active_u["upload_bytes"], active_u["download_bytes"]), (10 * db.GIB, 20 * db.GIB))
+                    self.assertEqual(active_u["traffic_cycle_start"], "2026-12-20")
+                    self.assertEqual((expired_u["upload_bytes"], expired_u["download_bytes"]), (0, 0))
+                    self.assertEqual(expired_u["traffic_cycle_start"], "2027-01-07")
+                    self.assertEqual(expired_u["enabled"], 1)
+                    self.assertEqual(expired_u["disabled_reason"], "")
+        finally:
+            server.shutdown()
+            server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

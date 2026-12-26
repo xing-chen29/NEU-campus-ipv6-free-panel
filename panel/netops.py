@@ -448,7 +448,9 @@ def _ensure_counter_before_allow(tool: str) -> None:
         rt.run([tool, "-I", "INPUT", "1", "-j", rt.COUNTER_IN])
 
 
-def sync_counter_rules(conn: sqlite3.Connection) -> None:
+def sync_counter_rules(conn: sqlite3.Connection, *, flush: bool = True) -> None:
+    if flush:
+        rt.flush_counter_deltas(conn)
     users = rt.active_users(conn)
     for tool in ("iptables", "ip6tables"):
         if not rt.command_exists(tool):

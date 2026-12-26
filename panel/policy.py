@@ -875,6 +875,71 @@ def should_reset_user_cycle(
     return True
 
 
+def next_billing_date(reset_day: int, ref_date: dt.date | None = None) -> dt.date:
+    """Return the next UTC+8 date strictly after ref_date falling on reset_day (clamped)."""
+    ref = rt.now_cn().date() if ref_date is None else ref_date
+    clamped = min(max(reset_day, 1), calendar.monthrange(ref.year, ref.month)[1])
+    if ref.day < clamped:
+        return dt.date(ref.year, ref.month, clamped)
+    if ref.month == 12:
+        next_year, next_month = ref.year + 1, 1
+    else:
+        next_year, next_month = ref.year, ref.month + 1
+    next_clamped = min(max(reset_day, 1), calendar.monthrange(next_year, next_month)[1])
+    return dt.date(next_year, next_month, next_clamped)
+
+
+def user_cycle_info(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    *,
+    server_reset_day: int | None = None,
+    today: dt.date | None = None,
+) -> dict[str, object]:
+    """Compute effective reset metadata for UI display and API responses."""
+    ref = rt.now_cn().date() if today is None else today
+    today_str = ref.isoformat()
+    srv_day = rt.billing_reset_day(conn) if server_reset_day is None else server_reset_day
+    is_admin = bool(row["is_admin"])
+    expires_at = "" if is_admin else (row["expires_at"] or "")
+    cycle_start = (
+        (row["traffic_cycle_start"] if "traffic_cycle_start" in row.keys() else "") or ""
+    )
+    if not expires_at:
+        nxt = rt.next_billing_date(srv_day, ref).isoformat()
+        return {
+            "traffic_cycle_start": cycle_start or rt.billing_cycle_start(srv_day, ref),
+            "reset_day": srv_day,
+            "reset_source": "server",
+            "next_reset_date": nxt,
+        }
+    try:
+        reset_day = dt.date.fromisoformat(expires_at).day
+    except ValueError:
+        nxt = rt.next_billing_date(srv_day, ref).isoformat()
+        return {
+            "traffic_cycle_start": cycle_start or rt.billing_cycle_start(srv_day, ref),
+            "reset_day": srv_day,
+            "reset_source": "server",
+            "next_reset_date": nxt,
+        }
+    effective_cycle_start = cycle_start or rt.billing_cycle_start(reset_day, ref)
+    nxt = rt.next_billing_date(reset_day, ref).isoformat()
+    if today_str > expires_at or nxt >= expires_at:
+        return {
+            "traffic_cycle_start": effective_cycle_start,
+            "reset_day": reset_day,
+            "reset_source": "expiry_only",
+            "next_reset_date": "",
+        }
+    return {
+        "traffic_cycle_start": effective_cycle_start,
+        "reset_day": reset_day,
+        "reset_source": "expires_at",
+        "next_reset_date": nxt,
+    }
+
+
 def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
     """Reset server and per-user usage when their respective UTC+8 billing cycles advance.
 
@@ -889,6 +954,11 @@ def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
     row = conn.execute("SELECT value FROM meta WHERE key=?", (rt.TRAFFIC_MONTH_META_KEY,)).fetchone()
     prev_server_cycle = row["value"] if row is not None else server_cycle
     server_rolled_over = prev_server_cycle != server_cycle
+
+    # Flush pending firewall deltas before any rollover reset so tail traffic stays in
+    # the previous cycle rather than leaking into the newly reset cycle or being dropped.
+    if server_rolled_over:
+        rt.flush_counter_deltas(conn)
 
     stamp = rt.now_iso()
     today = rt.today_cn_str()
@@ -966,7 +1036,7 @@ def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
     if db_changed:
         conn.commit()
     if server_rolled_over:
-        rt.sync_counter_rules(conn)
+        rt.sync_counter_rules(conn, flush=False)
     return (server_rolled_over or user_rolled_over), reenabled
 
 
@@ -1028,6 +1098,6 @@ def maybe_recover_user(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     conn.commit()
     return True
 
-__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'SERVER_CYCLE_UPLOAD_META_KEY', 'SERVER_CYCLE_DOWNLOAD_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'server_cycle_usage', 'set_server_cycle_usage', 'add_server_cycle_usage', 'init_server_cycle_usage_if_missing', 'user_cycle_start_for_expiry', 'should_reset_user_cycle', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
+__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'SERVER_CYCLE_UPLOAD_META_KEY', 'SERVER_CYCLE_DOWNLOAD_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'server_cycle_usage', 'set_server_cycle_usage', 'add_server_cycle_usage', 'init_server_cycle_usage_if_missing', 'user_cycle_start_for_expiry', 'should_reset_user_cycle', 'next_billing_date', 'user_cycle_info', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
 
 _runtime.register_module('policy', sys.modules[__name__], __all__)

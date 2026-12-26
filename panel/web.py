@@ -726,12 +726,22 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                             updates["note"] = rt.parse_note(data.get("note"))
                         if "expires_at" in data:
                             new_expires_at = rt.parse_expires_at(data.get("expires_at"))
+                            old_expires_at = row["expires_at"] or ""
                             updates["expires_at"] = new_expires_at
-                            if new_expires_at != (row["expires_at"] or ""):
-                                # Preserve current usage when changing expiry; new reset day takes effect next cycle.
+                            if new_expires_at != old_expires_at:
+                                today_cn = rt.today_cn_str()
+                                was_expired = (
+                                    (row["disabled_reason"] or "") == "expired"
+                                    or (bool(old_expires_at) and old_expires_at < today_cn)
+                                )
+                                renewing_to_active = not new_expires_at or new_expires_at >= today_cn
                                 updates["traffic_cycle_start"] = rt.user_cycle_start_for_expiry(
                                     conn, new_expires_at, is_admin=False
                                 )
+                                if was_expired and renewing_to_active:
+                                    # Expired user renewed to a fresh period: reset previous period usage.
+                                    updates["upload_bytes"] = 0
+                                    updates["download_bytes"] = 0
                         if "allowed_modes" in data:
                             parsed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
                             updates["allowed_modes"] = rt.format_allowed_modes(parsed_modes)

@@ -49,15 +49,9 @@ _speed_sample: tuple[float, dict[int, int]] | None = None
 _cpu_sample: tuple[int, int] | None = None
 
 
-def collect_usage(
-    conn: sqlite3.Connection, *, render: bool = True, enforce_policy: bool = True
-) -> None:
-    state_changed = False
-    removed_ports: list[int] = []
-    if enforce_policy:
-        _rolled_over, reenabled = rt.rollover_monthly_usage(conn)
-        if reenabled:
-            state_changed = True
+def _flush_counters_inner(
+    conn: sqlite3.Connection,
+) -> tuple[set[tuple[int, str]], list[sqlite3.Row], str]:
     counters, seen = rt.read_counters()
     users = rt.active_users(conn)
     rt.update_access_stacks(rt._last_family_counters, [int(row["id"]) for row in users])
@@ -94,6 +88,25 @@ def collect_usage(
         rt.add_server_cycle_usage(conn, server_delta_up, server_delta_down)
     if wrote_usage:
         conn.commit()
+    return seen, users, today_cn
+
+
+def flush_counter_deltas(conn: sqlite3.Connection) -> bool:
+    """Persist pending firewall counter deltas without altering rules or policies."""
+    _seen, _users, _today_cn = rt._flush_counters_inner(conn)
+    return True
+
+
+def collect_usage(
+    conn: sqlite3.Connection, *, render: bool = True, enforce_policy: bool = True
+) -> None:
+    state_changed = False
+    removed_ports: list[int] = []
+    if enforce_policy:
+        _rolled_over, reenabled = rt.rollover_monthly_usage(conn)
+        if reenabled:
+            state_changed = True
+    seen, users, today_cn = rt._flush_counters_inner(conn)
     if enforce_policy:
         cutoff_day = (
             dt.date.fromisoformat(today_cn) - dt.timedelta(days=rt.DAILY_USAGE_RETENTION_DAYS)
@@ -105,7 +118,7 @@ def collect_usage(
         if not expected.issubset(seen):
             udp_ports, tcp_ports = rt.active_firewall_ports(conn)
             rt.sync_firewall_allow_rules(udp_ports, tcp_ports=tcp_ports)
-            rt.sync_counter_rules(conn)
+            rt.sync_counter_rules(conn, flush=False)
             rt.sync_qos_and_tc_limits(conn)
         policy_changed, policy_removed_ports = rt.enforce_user_policies(conn)
         if policy_changed:
@@ -343,6 +356,7 @@ def web_user_payload(
     monthly_quota: int,
     speed_bps: int | None = None,
     server_usage: tuple[int, int] | None = None,
+    cycle_info: dict[str, object] | None = None,
 ) -> dict[str, object]:
     used = row["upload_bytes"] + row["download_bytes"]
     quota = row["quota_bytes"]
@@ -353,6 +367,7 @@ def web_user_payload(
         if "direct_rule_groups" in row.keys()
         else rt.DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
     )
+    info = cycle_info or {}
     return {
         "username": row["username"],
         "is_admin": bool(row["is_admin"]),
@@ -360,6 +375,12 @@ def web_user_payload(
         "disabled_reason": row["disabled_reason"],
         "note": row["note"],
         "expires_at": "" if row["is_admin"] else row["expires_at"],
+        "traffic_cycle_start": info.get("traffic_cycle_start") or (
+            row["traffic_cycle_start"] if "traffic_cycle_start" in row.keys() else ""
+        ),
+        "reset_day": info.get("reset_day"),
+        "reset_source": info.get("reset_source") or ("server" if (row["is_admin"] or not row["expires_at"]) else "expires_at"),
+        "next_reset_date": info.get("next_reset_date") or "",
         "sub_mode": row["sub_mode"],
         "allowed_modes": rt.user_allowed_modes(row),
         "priority": "admin" if row["is_admin"] else (row["priority"] if "priority" in row.keys() else "standard"),
@@ -398,6 +419,8 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
     rows = rt.all_users(conn)
     total_speed, speeds = rt.measure_speeds(rows)
     monthly_quota = rt.server_monthly_quota(conn)
+    srv_reset_day = rt.billing_reset_day(conn)
+    today_date = dt.date.fromisoformat(rt.today_cn_str())
     server_up, server_down = rt.server_cycle_usage(conn)
     total_up = server_up
     total_down = server_down
@@ -408,7 +431,7 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         "refreshed_at": rt.now_iso(),
         "today_cn": rt.today_cn_str(),
         "traffic_month": rt.current_billing_cycle(conn),
-        "billing_reset_day": rt.billing_reset_day(conn),
+        "billing_reset_day": srv_reset_day,
         "auto_disable_over_quota": rt.auto_disable_over_quota(conn),
         "server_monthly_quota_bytes": monthly_quota,
         "server_monthly_quota_tb": round(monthly_quota / rt.TIB, 6),
@@ -429,12 +452,19 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         },
         "users": [
             rt.web_user_payload(
-                row, rows, monthly_quota, speeds.get(int(row["id"])), server_usage=server_usage
+                row,
+                rows,
+                monthly_quota,
+                speeds.get(int(row["id"])),
+                server_usage=server_usage,
+                cycle_info=rt.user_cycle_info(
+                    conn, row, server_reset_day=srv_reset_day, today=today_date
+                ),
             )
             for row in rows
         ],
     }
 
-__all__ = ['_speed_sample', '_cpu_sample', 'collect_usage', 'measure_speeds', 'read_sing_box_status', 'read_cpu_percent', 'read_memory_info', 'read_disk_info', 'collector_health_payload', 'web_system_payload', 'web_history_payload', 'web_user_payload', 'web_users_payload']
+__all__ = ['_speed_sample', '_cpu_sample', '_flush_counters_inner', 'flush_counter_deltas', 'collect_usage', 'measure_speeds', 'read_sing_box_status', 'read_cpu_percent', 'read_memory_info', 'read_disk_info', 'collector_health_payload', 'web_system_payload', 'web_history_payload', 'web_user_payload', 'web_users_payload']
 
 _runtime.register_module('monitor', sys.modules[__name__], __all__)

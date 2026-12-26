@@ -284,7 +284,7 @@ def cmd_reset(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     if rt.maybe_recover_user(conn, updated):
         rt.apply_runtime(conn)
     else:
-        rt.sync_counter_rules(conn)
+        rt.sync_counter_rules(conn, flush=False)
         rt.render_subscriptions(conn)
     print(f"已清零用户 {args.username} 的上传和下载累计流量。")
 
