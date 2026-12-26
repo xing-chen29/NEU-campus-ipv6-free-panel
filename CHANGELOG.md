@@ -2,6 +2,15 @@
 
 All notable changes to `xing-chen29/NEU-campus-ipv6-free-panel` (derivative of `SkYFly2233/NEU-campus-free`, licensed under GNU GPL v3.0) are documented in this file.
 
+## [Unreleased]
+
+### Per-User Billing Cycles, Decoupled Server Totals & Conditional Usage Labels
+- **Per-User Traffic Reset Cycle (`panel/db.py`, `panel/policy.py`, `panel/cli.py`, `panel/web.py`)**: Added `users.traffic_cycle_start` (backfilled cleanly via `_add_column_if_missing()` without zeroing usage). Admins and users without `expires_at` follow the global `billing_reset_day`; non-admin users with `expires_at` reset monthly on `expires_at.day` (short-month clamped, UTC+8 `00:00`) and skip resetting in their final expiry month (`target_cycle >= expires_at`). Updating `expires_at` on an active user preserves usage and shifts the reset day to the next cycle; renewing an expired user to a future date (or clearing `expires_at`) automatically clears previous-period usage and starts a new cycle.
+- **Decoupled Server Monthly Totals (`panel/policy.py`, `panel/monitor.py`, `panel/clash.py`)**: Added `server_cycle_upload_bytes` and `server_cycle_download_bytes` in `meta` (backfilled from `daily_usage` for the current server cycle, falling back to current `users` totals). `totals`, `web_users_payload()`, CLI `--json`, and admin `Subscription-Userinfo` now read these server counters so individual user resets never subtract from server usage.
+- **Flush Before Firewall Chain Sync (`panel/monitor.py`, `panel/netops.py`, `panel/policy.py`, `panel/cli.py`)**: Extracted `flush_counter_deltas()` so `sync_counter_rules(conn, flush=True)` persists pending deltas before rebuilding iptables chains, and `rollover_monthly_usage()` flushes tail traffic before resetting cycles (calling `sync_counter_rules(conn, flush=False)` afterward to prevent double-counting).
+- **Conditional Usage Labels (`web/index.html`, `web/js/users.js`)**: Returned `traffic_cycle_start`, `reset_day`, `reset_source` (`server` / `expires_at` / `expiry_only`), and `next_reset_date` in `web_user_payload()`. Split card/table labels across 4 user types (`共享池本月已用（跟随服务器M/D重置）`, `本月已用（M/D重置）`, `本期已用（M/D重置）` / `M/D到期`, and `本期已用（共享池 · ...）`) and renamed the table column to `当前周期已用`.
+- **Tests (`tests/test_per_user_reset.py`, `test_sb_user.py`)**: Added 12 unit tests covering server/personal rollover isolation, final-month skip, short-month clamping, quota recovery, flush-before-sync, migration backfill, API metadata, and HTTP PATCH renewal behavior.
+
 ## [v2.0.2] — 2026-12-21
 
 ### `/admin` UX Copy Polish & Documentation Sync

@@ -186,7 +186,7 @@ sb-user login-url
 
 ## 四、后续热更新新版`main`（不断开`sing-box`）
 
-日常更新`panel/`和`web/`时，先备份`users.db`，并在子Shell`( ... )`中执行（防止出错误断SSH）：
+日常更新`panel/`和`web/`时，先备份`users.db`，并在子Shell`( ... )`中执行（防止出错误断SSH）；`sb-user render`会自动完成数据库无损补列（含`allowed_modes`、`traffic_cycle_start`）与`server_cycle_*`服务器独立计数回填：
 
 ```bash
 (
