@@ -225,18 +225,19 @@ LEGACY_HARDCODED_REMOTE_PROCESSES = (
 
 
 def apply_campus_dns(config: str) -> str:
-    """Set campus DNS to IPv6-first with IPv4 fallback for reliability."""
-    dns_line = "['2400:3200::1', '2402:4e00::', '223.5.5.5', '119.29.29.29']"
-    config = re.sub(
-        r"(?m)^([ \t]{2}default-nameserver:[ \t]*).*$",
-        lambda m: f"{m.group(1)}{dns_line}",
-        config,
-    )
-    config = re.sub(
-        r"(?m)^([ \t]{2}nameserver:[ \t]*).*$",
-        lambda m: f"{m.group(1)}{dns_line}",
-        config,
-    )
+    """Set campus DNS to IPv6-first with IPv4 fallback for both flow and block YAML styles."""
+    servers = ("2400:3200::1", "2402:4e00::", "223.5.5.5", "119.29.29.29")
+
+    def _replace_dns_key(text: str, key: str) -> str:
+        # Match either inline flow value or block list items following `key:`.
+        pattern = re.compile(
+            rf"(?m)^([ \t]{{2}}{re.escape(key)}):[ \t]*(?:\[[^\n]*\]|[^\n]*)\n(?:[ \t]{{4,}}-[^\n]*\n?)*"
+        )
+        block_lines = "\n".join(f'    - "{srv}"' for srv in servers)
+        return pattern.sub(lambda m: f"{m.group(1)}:\n{block_lines}\n", text)
+
+    config = _replace_dns_key(config, "default-nameserver")
+    config = _replace_dns_key(config, "nameserver")
     return config
 
 

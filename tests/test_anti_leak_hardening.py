@@ -321,6 +321,40 @@ rules:
             server.shutdown()
             server.server_close()
 
+    def test_apply_campus_dns_handles_block_and_flow_yaml(self) -> None:
+        block_tpl = (
+            "dns:\n"
+            "  enable: true\n"
+            "  default-nameserver:\n"
+            "    - 223.5.5.5\n"
+            "    - 119.29.29.29\n"
+            "  nameserver:\n"
+            "    - 223.5.5.5\n"
+            "    - 119.29.29.29\n"
+        )
+        flow_tpl = (
+            "dns:\n"
+            "  enable: true\n"
+            "  default-nameserver: [223.5.5.5, 119.29.29.29]\n"
+            "  nameserver: [223.5.5.5, 119.29.29.29]\n"
+        )
+        expected = ["2400:3200::1", "2402:4e00::", "223.5.5.5", "119.29.29.29"]
+        for tpl in (block_tpl, flow_tpl):
+            out = clash.apply_campus_dns(tpl)
+            self.assertIn('  default-nameserver:\n    - "2400:3200::1"\n', out)
+            self.assertIn('  nameserver:\n    - "2400:3200::1"\n', out)
+            self.assertNotIn("default-nameserver:[", out)
+            self.assertNotIn("nameserver:[", out)
+            self.assertNotIn("    - 223.5.5.5\n", out)
+            try:
+                import yaml
+            except ImportError:
+                yaml = None
+            if yaml is not None:
+                parsed = yaml.safe_load(out)
+                self.assertEqual(parsed["dns"]["default-nameserver"], expected)
+                self.assertEqual(parsed["dns"]["nameserver"], expected)
+
     def test_nginx_keepalive_and_retry_config(self) -> None:
         core_sh = (PROJECT_ROOT / "install" / "02_core.sh").read_text(encoding="utf-8")
         self.assertIn("upstream sb_user_web", core_sh)
