@@ -367,6 +367,7 @@ export function renderUsers() {
         <div class="admin-card-title"><span>管理员面板</span></div>
         <div class="u-badges">
           <span class="net-badge net-idle" data-field="net-badge">空闲</span>
+          <span class="badge" data-field="v4-ratio-badge" style="display:none"></span>
           <span class="badge prio-admin" title="最高优先级（prio 0）">👑</span>
           ${modeBadgeHtml(adminUser)}
         </div>
