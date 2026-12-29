@@ -203,6 +203,32 @@ export function updateNetBadge(container, user) {
     el.textContent = '空闲';
     el.title = `超过 60 秒无流量 · 上次接入：${lastMap[last] || '暂无记录'}`;
   }
+  const v4El = container.querySelector('[data-field="v4-ratio-badge"]');
+  if (v4El) {
+    const tV4 = Number(user.today_ipv4_bytes || 0);
+    const tV6 = Number(user.today_ipv6_bytes || 0);
+    const tDtV4 = Number(user.today_daytime_ipv4_bytes || 0);
+    const ratio = Number(user.ipv4_ratio_percent || 0);
+    const isLeak = Boolean(user.ipv4_leak_alert);
+    const leakAt = user.last_ipv4_leak_at || '';
+    const v4Key = `${tV4}:${tV6}:${tDtV4}:${isLeak}:${leakAt}`;
+    if (v4El.dataset.v4Key !== v4Key) {
+      v4El.dataset.v4Key = v4Key;
+      if (isLeak) {
+        v4El.className = 'badge danger';
+        v4El.style.display = 'inline-flex';
+        v4El.textContent = `⚠ 白天IPv4 ${formatBytes(tDtV4)}`;
+        v4El.title = `今日IPv4：${formatBytes(tV4)}（占${ratio}%）· 今日IPv6：${formatBytes(tV6)}${leakAt ? ` · 最近触发：${leakAt}` : ''}`;
+      } else if (tV4 > 0 || tV6 > 0) {
+        v4El.className = 'badge';
+        v4El.style.display = 'inline-flex';
+        v4El.textContent = `v4占比${ratio}%`;
+        v4El.title = `今日IPv4：${formatBytes(tV4)}（白天计费时段：${formatBytes(tDtV4)}）· 今日IPv6：${formatBytes(tV6)}`;
+      } else {
+        v4El.style.display = 'none';
+      }
+    }
+  }
 }
 
 function fmtShortDate(ymd) {
@@ -428,6 +454,7 @@ export function renderUsers() {
         </div>
         <div class="u-badges">
           <span class="net-badge net-idle" data-field="net-badge">空闲</span>
+          <span class="badge" data-field="v4-ratio-badge" style="display:none"></span>
           ${priorityBadgeHtml(u)}
           ${statusBadgeHtml(u)}
           ${modeBadgeHtml(u)}
@@ -480,7 +507,7 @@ export function renderUsers() {
       <td><span class="net-badge net-idle" data-field="net-badge">空闲</span></td>
       <td>
         <div class="t-meta-col">
-          <div style="display:flex;gap:5px;flex-wrap:wrap">${priorityBadgeHtml(u)}${modeBadgeHtml(u)}${speedBadgeHtml(u)}${ipBadgeHtml(u)}${expiryBadgeHtml(u)}</div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap"><span class="badge" data-field="v4-ratio-badge" style="display:none"></span>${priorityBadgeHtml(u)}${modeBadgeHtml(u)}${speedBadgeHtml(u)}${ipBadgeHtml(u)}${expiryBadgeHtml(u)}</div>
         </div>
       </td>
       <td data-field="speed">—</td>

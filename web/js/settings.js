@@ -56,7 +56,7 @@ function normalizeHhmmInput(raw) {
   return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
 }
 
-function computeNightPreview(startStr, endStr) {
+function computeNightPreview(startStr, endStr, delayMin = state.nightFreeStartDelayMin, leadMin = state.nightFreeEndLeadMin) {
   const s = normalizeHhmmInput(startStr);
   const e = normalizeHhmmInput(endStr);
   if (!s || !e) return null;
@@ -67,10 +67,13 @@ function computeNightPreview(startStr, endStr) {
   if (sMin === eMin) return null;
   const dur = (eMin - sMin + 1440) % 1440;
   if (dur < 10 || dur > 1430) return null;
-  const effS = (sMin + 1) % 1440;
-  const effE = (eMin - 3 + 1440) % 1440;
+  const d = Math.max(0, Math.min(30, Number.isFinite(Number(delayMin)) ? Number(delayMin) : 2));
+  const l = Math.max(0, Math.min(30, Number.isFinite(Number(leadMin)) ? Number(leadMin) : 5));
+  if (d + l >= dur) return null;
+  const effS = (sMin + d) % 1440;
+  const effE = (eMin - l + 1440) % 1440;
   const fmt = m => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
-  return { start: s, end: e, effStart: fmt(effS), effEnd: fmt(effE) };
+  return { start: s, end: e, effStart: fmt(effS), effEnd: fmt(effE), delayMin: d, leadMin: l };
 }
 
 function syncNightFreeSwitch() {
@@ -85,10 +88,15 @@ function syncNightFreeVisuals() {
   const helpEl = $('#night-free-help');
   const startEl = $('#set-night-start');
   const endEl = $('#set-night-end');
-  const preview = computeNightPreview(startEl ? startEl.value : '', endEl ? endEl.value : '');
-  const effStart = preview ? preview.effStart : (state.nightFreeEffectiveStart || '00:01');
-  const effEnd = preview ? preview.effEnd : (state.nightFreeEffectiveEnd || '04:57');
-  const rawEnd = preview ? preview.end : (state.nightFreeEnd || '05:00');
+  const delayEl = $('#set-night-delay');
+  const leadEl = $('#set-night-lead');
+  const delayVal = delayEl ? Number(delayEl.value) : state.nightFreeStartDelayMin;
+  const leadVal = leadEl ? Number(leadEl.value) : state.nightFreeEndLeadMin;
+  const preview = computeNightPreview(startEl ? startEl.value : '', endEl ? endEl.value : '', delayVal, leadVal);
+  const effStart = preview ? preview.effStart : (state.nightFreeEffectiveStart || '00:02');
+  const effEnd = preview ? preview.effEnd : (state.nightFreeEffectiveEnd || '04:55');
+  const showDelay = preview ? preview.delayMin : state.nightFreeStartDelayMin;
+  const showLead = preview ? preview.leadMin : state.nightFreeEndLeadMin;
   if (badge) {
     if (!state.nightFreeEnabled) {
       badge.className = 'badge';
@@ -102,7 +110,7 @@ function syncNightFreeVisuals() {
     }
   }
   if (helpEl) {
-    helpEl.textContent = `实际生效为${effStart}–${effEnd}（提前3分钟切回免流）。切回时已建立的下载连接不会断开。`;
+    helpEl.textContent = `实际生效为${effStart}–${effEnd}（延后${showDelay}分钟开启、提前${showLead}分钟切回免流）。若电脑在免费时段睡眠且醒来后断网，客户端可能暂时保留旧缓存，唤醒后请手动刷新一次订阅。`;
   }
 }
 
@@ -140,6 +148,9 @@ export function hydrateSettings(data) {
   if (!state.settingsDirty) {
     $('#set-quota-tb').value = data.server_monthly_quota_tb ?? 4;
     $('#set-reset-day').value = resetDay;
+    const leakEl = $('#set-leak-alert-mb');
+    state.ipv4LeakAlertMb = data.ipv4_leak_alert_mb !== undefined ? Number(data.ipv4_leak_alert_mb) : 10;
+    if (leakEl) leakEl.value = state.ipv4LeakAlertMb;
     state.autoDisable = Boolean(data.auto_disable_over_quota);
     syncAutoDisableSwitch();
     state.settingsHydrated = true;
@@ -169,14 +180,18 @@ export function hydrateSettings(data) {
   const nf = (data.night_free && typeof data.night_free === 'object') ? data.night_free : null;
   if (nf) {
     state.nightFreeActiveNow = Boolean(nf.active_now);
-    state.nightFreeEffectiveStart = nf.effective_start || '00:01';
-    state.nightFreeEffectiveEnd = nf.effective_end || '04:57';
+    state.nightFreeEffectiveStart = nf.effective_start || '00:02';
+    state.nightFreeEffectiveEnd = nf.effective_end || '04:55';
     if (!state.nightFreeDirty) {
       state.nightFreeEnabled = Boolean(nf.enabled);
       state.nightFreeStart = nf.start_time || '00:00';
       state.nightFreeEnd = nf.end_time || '05:00';
+      state.nightFreeStartDelayMin = nf.start_delay_minutes !== undefined ? Number(nf.start_delay_minutes) : 2;
+      state.nightFreeEndLeadMin = nf.end_lead_minutes !== undefined ? Number(nf.end_lead_minutes) : 5;
       $('#set-night-start').value = state.nightFreeStart;
       $('#set-night-end').value = state.nightFreeEnd;
+      if ($('#set-night-delay')) $('#set-night-delay').value = state.nightFreeStartDelayMin;
+      if ($('#set-night-lead')) $('#set-night-lead').value = state.nightFreeEndLeadMin;
       syncNightFreeSwitch();
     }
   }
@@ -316,13 +331,20 @@ export function initSettings() {
       toast('账单重置日必须为1–31之间的整数', true);
       return;
     }
+    const leakRaw = $('#set-leak-alert-mb') ? $('#set-leak-alert-mb').value.trim() : '10';
+    const leakMb = /^\d+$/.test(leakRaw) ? Number(leakRaw) : NaN;
+    if (!Number.isInteger(leakMb) || leakMb < 0 || leakMb > 102400) {
+      toast('白天IPv4告警阈值必须为0–102400之间的整数（MB）', true);
+      return;
+    }
     const res = await mutate(
       '/server-quota',
       'PATCH',
       {
         quota_tb: quotaTb,
         billing_reset_day: resetDay,
-        auto_disable_over_quota: state.autoDisable
+        auto_disable_over_quota: state.autoDisable,
+        ipv4_leak_alert_mb: leakMb
       },
       '账单与配额设置已保存',
       {
@@ -393,6 +415,21 @@ export function initSettings() {
     state.nightFreeDirty = true;
     syncNightFreeVisuals();
   });
+  if ($('#set-leak-alert-mb')) {
+    $('#set-leak-alert-mb').addEventListener('input', () => { state.settingsDirty = true; });
+  }
+  if ($('#set-night-delay')) {
+    $('#set-night-delay').addEventListener('input', () => {
+      state.nightFreeDirty = true;
+      syncNightFreeVisuals();
+    });
+  }
+  if ($('#set-night-lead')) {
+    $('#set-night-lead').addEventListener('input', () => {
+      state.nightFreeDirty = true;
+      syncNightFreeVisuals();
+    });
+  }
   $('#set-night-end').addEventListener('input', () => {
     state.nightFreeDirty = true;
     syncNightFreeVisuals();
@@ -413,9 +450,17 @@ export function initSettings() {
       toast('请按24小时制HH:MM填写起止时间（例如00:00与05:00）', true);
       return;
     }
-    const preview = computeNightPreview(s, endVal);
+    const delayRaw = $('#set-night-delay') ? $('#set-night-delay').value.trim() : String(state.nightFreeStartDelayMin);
+    const leadRaw = $('#set-night-lead') ? $('#set-night-lead').value.trim() : String(state.nightFreeEndLeadMin);
+    const delayMin = /^\d+$/.test(delayRaw) ? Number(delayRaw) : NaN;
+    const leadMin = /^\d+$/.test(leadRaw) ? Number(leadRaw) : NaN;
+    if (!Number.isInteger(delayMin) || delayMin < 0 || delayMin > 30 || !Number.isInteger(leadMin) || leadMin < 0 || leadMin > 30) {
+      toast('防计费缓冲分钟数必须为0–30之间的整数', true);
+      return;
+    }
+    const preview = computeNightPreview(s, endVal, delayMin, leadMin);
     if (!preview) {
-      toast('免费时段总时长需在10分钟至23小时50分钟之间，且起止时间不能相同', true);
+      toast('免费时段总时长需大于缓冲分钟数且在10分钟至23小时50分钟之间', true);
       return;
     }
     $('#set-night-start').value = s;
@@ -426,7 +471,9 @@ export function initSettings() {
       {
         night_free_enabled: state.nightFreeEnabled,
         night_free_start: s,
-        night_free_end: endVal
+        night_free_end: endVal,
+        night_free_start_delay_min: delayMin,
+        night_free_end_lead_min: leadMin
       },
       state.nightFreeEnabled
         ? `夜间免费直连已开启（实际生效窗口${preview.effStart}–${preview.effEnd}）`

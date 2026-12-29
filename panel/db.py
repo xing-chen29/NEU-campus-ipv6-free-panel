@@ -159,6 +159,9 @@ def connect() -> sqlite3.Connection:
             download_bytes INTEGER NOT NULL DEFAULT 0 CHECK (download_bytes >= 0),
             last_upload_counter INTEGER NOT NULL DEFAULT 0,
             last_download_counter INTEGER NOT NULL DEFAULT 0,
+            last_ipv4_counter INTEGER NOT NULL DEFAULT 0,
+            last_ipv6_counter INTEGER NOT NULL DEFAULT 0,
+            last_ipv4_leak_at TEXT NOT NULL DEFAULT '',
             enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
             disabled_reason TEXT NOT NULL DEFAULT '',
             note TEXT NOT NULL DEFAULT '',
@@ -183,6 +186,9 @@ def connect() -> sqlite3.Connection:
             user_id INTEGER NOT NULL,
             upload_bytes INTEGER NOT NULL DEFAULT 0 CHECK (upload_bytes >= 0),
             download_bytes INTEGER NOT NULL DEFAULT 0 CHECK (download_bytes >= 0),
+            ipv4_bytes INTEGER NOT NULL DEFAULT 0 CHECK (ipv4_bytes >= 0),
+            ipv6_bytes INTEGER NOT NULL DEFAULT 0 CHECK (ipv6_bytes >= 0),
+            daytime_ipv4_bytes INTEGER NOT NULL DEFAULT 0 CHECK (daytime_ipv4_bytes >= 0),
             PRIMARY KEY (day, user_id)
         );
         CREATE TABLE IF NOT EXISTS admin_login_tokens (
@@ -216,6 +222,31 @@ def connect() -> sqlite3.Connection:
         "tuic_port",
         "ALTER TABLE users ADD COLUMN tuic_port INTEGER NOT NULL DEFAULT 0 CHECK (tuic_port >= 0)",
     )
+    _add_column_if_missing(
+        "last_ipv4_counter",
+        "ALTER TABLE users ADD COLUMN last_ipv4_counter INTEGER NOT NULL DEFAULT 0",
+    )
+    _add_column_if_missing(
+        "last_ipv6_counter",
+        "ALTER TABLE users ADD COLUMN last_ipv6_counter INTEGER NOT NULL DEFAULT 0",
+    )
+    _add_column_if_missing(
+        "last_ipv4_leak_at",
+        "ALTER TABLE users ADD COLUMN last_ipv4_leak_at TEXT NOT NULL DEFAULT ''",
+    )
+    daily_columns = {row[1] for row in conn.execute("PRAGMA table_info(daily_usage)")}
+    for col_name, ddl in (
+        ("ipv4_bytes", "ALTER TABLE daily_usage ADD COLUMN ipv4_bytes INTEGER NOT NULL DEFAULT 0 CHECK (ipv4_bytes >= 0)"),
+        ("ipv6_bytes", "ALTER TABLE daily_usage ADD COLUMN ipv6_bytes INTEGER NOT NULL DEFAULT 0 CHECK (ipv6_bytes >= 0)"),
+        ("daytime_ipv4_bytes", "ALTER TABLE daily_usage ADD COLUMN daytime_ipv4_bytes INTEGER NOT NULL DEFAULT 0 CHECK (daytime_ipv4_bytes >= 0)"),
+    ):
+        if col_name not in daily_columns:
+            try:
+                conn.execute(ddl)
+                daily_columns.add(col_name)
+            except sqlite3.OperationalError as exc:
+                if "duplicate column name" not in str(exc).lower():
+                    raise
     _add_column_if_missing(
         "disabled_reason",
         "ALTER TABLE users ADD COLUMN disabled_reason TEXT NOT NULL DEFAULT ''",
@@ -316,6 +347,18 @@ def connect() -> sqlite3.Connection:
     conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
         (rt.NIGHT_FREE_END_META_KEY, rt.DEFAULT_NIGHT_FREE_END),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (rt.NIGHT_FREE_START_DELAY_META_KEY, str(rt.NIGHT_FREE_START_DELAY_MIN)),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (rt.NIGHT_FREE_END_LEAD_META_KEY, str(rt.NIGHT_FREE_END_LEAD_MIN)),
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
+        (rt.IPV4_LEAK_ALERT_MB_META_KEY, str(rt.DEFAULT_IPV4_LEAK_ALERT_MB)),
     )
     conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",

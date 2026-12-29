@@ -223,6 +223,12 @@
             <button class="switch" type="button" id="set-auto-disable" role="switch" aria-checked="false" aria-label="超额自动停用普通用户"></button>
           </div>
 
+          <div class="field">
+            <label for="set-leak-alert-mb">白天IPv4异常告警阈值（MB，0表示关闭）</label>
+            <input class="input" id="set-leak-alert-mb" type="number" min="0" max="102400" step="1" value="10" inputmode="numeric" required>
+            <div class="help">统计非夜间免费时段产生的IPv4流量；超过阈值后用户卡片标红提示并记录最近异常时间。</div>
+          </div>
+
           <div class="settings-foot between">
             <span class="v-sub" id="settings-cycle-note">当前账单周期：—</span>
             <button class="btn primary" type="submit" id="settings-submit">保存设置</button>
@@ -265,7 +271,21 @@
             </div>
           </div>
 
-          <div class="help" id="night-free-help">实际生效为00:01–04:57（提前3分钟切回免流）。切回时已建立的下载连接不会断开。</div>
+          <div class="field">
+            <label>防计费安全缓冲（分钟，0–30）</label>
+            <div class="speed-grid">
+              <div class="speed-sub">
+                <label for="set-night-delay">开始延后</label>
+                <input class="input" id="set-night-delay" type="number" min="0" max="30" step="1" value="2" inputmode="numeric" required>
+              </div>
+              <div class="speed-sub">
+                <label for="set-night-lead">结束提前</label>
+                <input class="input" id="set-night-lead" type="number" min="0" max="30" step="1" value="5" inputmode="numeric" required>
+              </div>
+            </div>
+          </div>
+
+          <div class="help" id="night-free-help">实际生效为00:02–04:55（延后2分钟开启、提前5分钟切回免流）。若电脑在免费时段睡眠且醒来后断网，客户端可能暂时保留旧缓存，唤醒后请手动刷新一次订阅。</div>
 
           <div class="settings-foot">
             <button class="btn primary" type="submit" id="night-submit">保存夜间直连设置</button>

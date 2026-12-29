@@ -83,16 +83,37 @@ NIGHT_FREE_START_META_KEY = "night_free_start"
 NIGHT_FREE_END_META_KEY = "night_free_end"
 
 
+NIGHT_FREE_START_DELAY_META_KEY = "night_free_start_delay_min"
+
+
+NIGHT_FREE_END_LEAD_META_KEY = "night_free_end_lead_min"
+
+
+IPV4_LEAK_ALERT_MB_META_KEY = "ipv4_leak_alert_mb"
+
+
 DEFAULT_NIGHT_FREE_START = "00:00"
 
 
 DEFAULT_NIGHT_FREE_END = "05:00"
 
 
-NIGHT_FREE_START_DELAY_MIN = 1
+NIGHT_FREE_START_DELAY_MIN = 2
 
 
-NIGHT_FREE_END_LEAD_MIN = 3
+NIGHT_FREE_END_LEAD_MIN = 5
+
+
+MIN_NIGHT_FREE_BUFFER_MIN = 0
+
+
+MAX_NIGHT_FREE_BUFFER_MIN = 30
+
+
+DEFAULT_IPV4_LEAK_ALERT_MB = 10
+
+
+MAX_IPV4_LEAK_ALERT_MB = 102400
 
 
 MIN_NIGHT_FREE_DURATION_MIN = 10
@@ -697,27 +718,123 @@ def set_night_free_window(conn: sqlite3.Connection, start_raw: object, end_raw: 
     return start_hhmm, end_hhmm
 
 
+def parse_night_free_buffer_minutes(value: object, label: str = "缓冲分钟数") -> int:
+    if isinstance(value, bool):
+        raise ManagerError(f"{label}必须是 {rt.MIN_NIGHT_FREE_BUFFER_MIN} 到 {rt.MAX_NIGHT_FREE_BUFFER_MIN} 之间的整数。")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        num = int(value.strip())
+    else:
+        raise ManagerError(f"{label}必须是 {rt.MIN_NIGHT_FREE_BUFFER_MIN} 到 {rt.MAX_NIGHT_FREE_BUFFER_MIN} 之间的整数。")
+    if not rt.MIN_NIGHT_FREE_BUFFER_MIN <= num <= rt.MAX_NIGHT_FREE_BUFFER_MIN:
+        raise ManagerError(f"{label}必须是 {rt.MIN_NIGHT_FREE_BUFFER_MIN} 到 {rt.MAX_NIGHT_FREE_BUFFER_MIN} 之间的整数。")
+    return num
+
+
+def night_free_buffers(conn: sqlite3.Connection) -> tuple[int, int]:
+    s_row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (rt.NIGHT_FREE_START_DELAY_META_KEY,)
+    ).fetchone()
+    e_row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (rt.NIGHT_FREE_END_LEAD_META_KEY,)
+    ).fetchone()
+    try:
+        start_delay = int(s_row["value"]) if s_row is not None else rt.NIGHT_FREE_START_DELAY_MIN
+    except (TypeError, ValueError):
+        start_delay = rt.NIGHT_FREE_START_DELAY_MIN
+    try:
+        end_lead = int(e_row["value"]) if e_row is not None else rt.NIGHT_FREE_END_LEAD_MIN
+    except (TypeError, ValueError):
+        end_lead = rt.NIGHT_FREE_END_LEAD_MIN
+    start_delay = min(max(start_delay, rt.MIN_NIGHT_FREE_BUFFER_MIN), rt.MAX_NIGHT_FREE_BUFFER_MIN)
+    end_lead = min(max(end_lead, rt.MIN_NIGHT_FREE_BUFFER_MIN), rt.MAX_NIGHT_FREE_BUFFER_MIN)
+    return start_delay, end_lead
+
+
+def set_night_free_buffers(
+    conn: sqlite3.Connection, start_delay_raw: object, end_lead_raw: object
+) -> tuple[int, int]:
+    start_delay = rt.parse_night_free_buffer_minutes(start_delay_raw, "开启延后缓冲")
+    end_lead = rt.parse_night_free_buffer_minutes(end_lead_raw, "结束提前缓冲")
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (rt.NIGHT_FREE_START_DELAY_META_KEY, str(start_delay)),
+    )
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (rt.NIGHT_FREE_END_LEAD_META_KEY, str(end_lead)),
+    )
+    conn.commit()
+    return start_delay, end_lead
+
+
+def parse_ipv4_leak_alert_mb(value: object) -> int:
+    if isinstance(value, bool):
+        raise ManagerError(f"白天IPv4告警阈值必须是 0 到 {rt.MAX_IPV4_LEAK_ALERT_MB} 之间的整数（MB，0表示关闭）。")
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        num = int(value.strip())
+    else:
+        raise ManagerError(f"白天IPv4告警阈值必须是 0 到 {rt.MAX_IPV4_LEAK_ALERT_MB} 之间的整数（MB，0表示关闭）。")
+    if not 0 <= num <= rt.MAX_IPV4_LEAK_ALERT_MB:
+        raise ManagerError(f"白天IPv4告警阈值必须是 0 到 {rt.MAX_IPV4_LEAK_ALERT_MB} 之间的整数（MB，0表示关闭）。")
+    return num
+
+
+def ipv4_leak_alert_mb(conn: sqlite3.Connection) -> int:
+    row = conn.execute(
+        "SELECT value FROM meta WHERE key=?", (rt.IPV4_LEAK_ALERT_MB_META_KEY,)
+    ).fetchone()
+    try:
+        num = int(row["value"]) if row is not None else rt.DEFAULT_IPV4_LEAK_ALERT_MB
+    except (TypeError, ValueError):
+        num = rt.DEFAULT_IPV4_LEAK_ALERT_MB
+    return min(max(num, 0), rt.MAX_IPV4_LEAK_ALERT_MB)
+
+
+def set_ipv4_leak_alert_mb(conn: sqlite3.Connection, value: object) -> int:
+    valid = rt.parse_ipv4_leak_alert_mb(value)
+    conn.execute(
+        "INSERT INTO meta(key,value) VALUES (?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (rt.IPV4_LEAK_ALERT_MB_META_KEY, str(valid)),
+    )
+    conn.commit()
+    return valid
+
+
 def night_free_status(
     conn: sqlite3.Connection, *, now: dt.datetime | None = None
 ) -> dict[str, object]:
     enabled = rt.night_free_enabled(conn)
     start_hhmm, end_hhmm = rt.night_free_window(conn)
+    start_delay, end_lead = rt.night_free_buffers(conn)
     start_min = rt._hhmm_to_minutes(start_hhmm)
     end_min = rt._hhmm_to_minutes(end_hhmm)
-    eff_start_min = (start_min + rt.NIGHT_FREE_START_DELAY_MIN) % 1440
-    eff_end_min = (end_min - rt.NIGHT_FREE_END_LEAD_MIN) % 1440
-    eff_duration = (eff_end_min - eff_start_min) % 1440
+    raw_duration = (end_min - start_min) % 1440
+    if start_delay + end_lead >= raw_duration:
+        eff_duration = 0
+        eff_start_min = start_min
+        eff_end_min = start_min
+    else:
+        eff_start_min = (start_min + start_delay) % 1440
+        eff_end_min = (end_min - end_lead) % 1440
+        eff_duration = (eff_end_min - eff_start_min) % 1440
     current = now.astimezone(rt.TZ_CN) if now is not None else rt.now_cn()
     cur_min = current.hour * 60 + current.minute
-    in_window = ((cur_min - eff_start_min) % 1440) < eff_duration
+    in_window = eff_duration > 0 and (((cur_min - eff_start_min) % 1440) < eff_duration)
     return {
         "enabled": enabled,
         "start_time": start_hhmm,
         "end_time": end_hhmm,
         "effective_start": rt._minutes_to_hhmm(eff_start_min),
         "effective_end": rt._minutes_to_hhmm(eff_end_min),
-        "start_delay_minutes": rt.NIGHT_FREE_START_DELAY_MIN,
-        "end_lead_minutes": rt.NIGHT_FREE_END_LEAD_MIN,
+        "start_delay_minutes": start_delay,
+        "end_lead_minutes": end_lead,
         "in_window_now": in_window,
         "active_now": bool(enabled and in_window),
     }
@@ -1098,6 +1215,6 @@ def maybe_recover_user(conn: sqlite3.Connection, row: sqlite3.Row) -> bool:
     conn.commit()
     return True
 
-__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'SERVER_CYCLE_UPLOAD_META_KEY', 'SERVER_CYCLE_DOWNLOAD_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'server_cycle_usage', 'set_server_cycle_usage', 'add_server_cycle_usage', 'init_server_cycle_usage_if_missing', 'user_cycle_start_for_expiry', 'should_reset_user_cycle', 'next_billing_date', 'user_cycle_info', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
+__all__ = ['DEFAULT_SERVER_MONTHLY_QUOTA', 'SERVER_QUOTA_META_KEY', 'TRAFFIC_MONTH_META_KEY', 'SERVER_CYCLE_UPLOAD_META_KEY', 'SERVER_CYCLE_DOWNLOAD_META_KEY', 'BILLING_RESET_DAY_META_KEY', 'AUTO_DISABLE_META_KEY', 'QOS_ENABLED_META_KEY', 'QOS_TOTAL_MBPS_META_KEY', 'QOS_PROFILE_META_KEY', 'NIGHT_FREE_ENABLED_META_KEY', 'NIGHT_FREE_START_META_KEY', 'NIGHT_FREE_END_META_KEY', 'NIGHT_FREE_START_DELAY_META_KEY', 'NIGHT_FREE_END_LEAD_META_KEY', 'IPV4_LEAK_ALERT_MB_META_KEY', 'DEFAULT_NIGHT_FREE_START', 'DEFAULT_NIGHT_FREE_END', 'NIGHT_FREE_START_DELAY_MIN', 'NIGHT_FREE_END_LEAD_MIN', 'MIN_NIGHT_FREE_BUFFER_MIN', 'MAX_NIGHT_FREE_BUFFER_MIN', 'DEFAULT_IPV4_LEAK_ALERT_MB', 'MAX_IPV4_LEAK_ALERT_MB', 'MIN_NIGHT_FREE_DURATION_MIN', 'TIME_HHMM_RE', 'DEFAULT_BILLING_RESET_DAY', 'DEFAULT_QOS_TOTAL_MBPS', 'MIN_QOS_TOTAL_MBPS', 'MAX_QOS_TOTAL_MBPS', 'DEFAULT_QOS_PROFILE', 'QOS_PROFILES', 'QOS_WEIGHTS', 'VALID_PRIORITIES', 'VALID_NON_ADMIN_PRIORITIES', 'MAX_NOTE_LENGTH', 'MAX_SPEED_MBPS', 'VALID_SUB_MODES', '_available_ips_cache', 'parse_quota_gb', 'parse_server_quota_tb', 'fmt_gb', 'fmt_traffic', 'now_cn', 'today_cn_str', 'parse_billing_reset_day', 'parse_note', 'parse_expires_at', 'parse_sub_mode', 'parse_allowed_modes', 'format_allowed_modes', 'user_allowed_modes', 'parse_priority', 'parse_qos_total_mbps', 'parse_speed_mbps', 'extract_proxy_server_ip', 'available_server_ips', 'parse_assigned_ips', 'parse_user_assigned_ips', 'is_user_expired', 'expires_at_unix_ts', 'billing_cycle_start', 'current_traffic_month', 'billing_reset_day', 'current_billing_cycle', 'set_billing_reset_day', 'auto_disable_over_quota', 'set_auto_disable_over_quota', 'qos_enabled', 'set_qos_enabled', 'qos_total_mbps', 'set_qos_total_mbps', 'parse_qos_profile', 'qos_weights_for', 'qos_profile', 'set_qos_profile', 'parse_night_free_time', '_hhmm_to_minutes', '_minutes_to_hhmm', 'validate_night_free_window', 'night_free_enabled', 'set_night_free_enabled', 'night_free_window', 'set_night_free_window', 'parse_night_free_buffer_minutes', 'night_free_buffers', 'set_night_free_buffers', 'parse_ipv4_leak_alert_mb', 'ipv4_leak_alert_mb', 'set_ipv4_leak_alert_mb', 'night_free_status', 'is_night_free_active_now', 'server_monthly_quota', 'set_server_monthly_quota', 'server_cycle_usage', 'set_server_cycle_usage', 'add_server_cycle_usage', 'init_server_cycle_usage_if_missing', 'user_cycle_start_for_expiry', 'should_reset_user_cycle', 'next_billing_date', 'user_cycle_info', 'rollover_monthly_usage', 'enforce_user_policies', 'maybe_recover_user']
 
 _runtime.register_module('policy', sys.modules[__name__], __all__)

@@ -105,7 +105,26 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if body and self.command != "HEAD":
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+
+    def _send_yaml_with_etag(
+        self,
+        body: bytes,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        etag = f'"{hashlib.sha256(body).hexdigest()[:24]}"'
+        headers = {"ETag": etag}
+        if extra_headers:
+            headers.update(extra_headers)
+        inm = (self.headers.get("If-None-Match") or "").strip()
+        if inm and (inm == etag or inm == "*"):
+            self._send_bytes(304, b"", "text/yaml; charset=utf-8", headers)
+            return
+        self._send_bytes(200, body, "text/yaml; charset=utf-8", headers)
 
     def _send_json(self, status: int, payload: dict[str, object]) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -244,7 +263,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             with contextlib.closing(rt.connect_readonly()) as conn:
                 row = self._authenticate_subscription(conn, token)
                 yaml_body = rt.render_user_auto_pool_proxies_yaml(conn, row).encode("utf-8")
-            self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
+            self._send_yaml_with_etag(yaml_body)
             return
 
         if self.command == "GET" and resource in {"campus", "normal", "clash-campus-free", "proxies"}:
@@ -296,7 +315,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     yaml_body = rt.render_user_night_cn_rules_yaml(conn, row).encode("utf-8")
                 else:
                     yaml_body = rt.render_user_direct_rules_yaml(conn, row).encode("utf-8")
-            self._send_bytes(200, yaml_body, "text/yaml; charset=utf-8")
+            self._send_yaml_with_etag(yaml_body)
             return
 
         if self.command == "GET" and resource == "admin_login":
@@ -508,6 +527,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             has_night_enabled = "night_free_enabled" in data
             has_night_start = "night_free_start" in data
             has_night_end = "night_free_end" in data
+            has_night_delay = "night_free_start_delay_min" in data
+            has_night_lead = "night_free_end_lead_min" in data
+            has_leak_alert = "ipv4_leak_alert_mb" in data
             if not (
                 has_quota
                 or has_reset_day
@@ -518,8 +540,11 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                 or has_night_enabled
                 or has_night_start
                 or has_night_end
+                or has_night_delay
+                or has_night_lead
+                or has_leak_alert
             ):
-                raise WebRequestError(400, "请至少提供一个有效的服务器配额、账单、QoS或夜间免费时段设置字段。")
+                raise WebRequestError(400, "请至少提供一个有效的服务器配额、账单、QoS、夜间免费时段或IPv4告警设置字段。")
             quota_bytes: int | None = None
             if has_quota:
                 quota_tb = data.get("quota_tb")
@@ -573,8 +598,15 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     rt.set_qos_profile(conn, new_qos_profile)
                 if has_night_start or has_night_end:
                     rt.set_night_free_window(conn, req_start, req_end)
+                if has_night_delay or has_night_lead:
+                    cur_delay, cur_lead = rt.night_free_buffers(conn)
+                    req_delay = data.get("night_free_start_delay_min") if has_night_delay else cur_delay
+                    req_lead = data.get("night_free_end_lead_min") if has_night_lead else cur_lead
+                    rt.set_night_free_buffers(conn, req_delay, req_lead)
                 if new_night_enabled is not None:
                     rt.set_night_free_enabled(conn, new_night_enabled)
+                if has_leak_alert:
+                    rt.set_ipv4_leak_alert_mb(conn, data.get("ipv4_leak_alert_mb"))
                 ran_runtime = False
                 needs_sub_render = (
                     quota_bytes is not None

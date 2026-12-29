@@ -53,36 +53,85 @@ def _flush_counters_inner(
     conn: sqlite3.Connection,
 ) -> tuple[set[tuple[int, str]], list[sqlite3.Row], str]:
     counters, seen = rt.read_counters()
+    family_counters = rt._last_family_counters or {}
+    ok_families = getattr(rt, "_last_family_ok", None)
     users = rt.active_users(conn)
-    rt.update_access_stacks(rt._last_family_counters, [int(row["id"]) for row in users])
+    rt.update_access_stacks(family_counters, [int(row["id"]) for row in users])
     wrote_usage = False
     server_delta_up = 0
     server_delta_down = 0
     today_cn = rt.today_cn_str()
+    night_active = rt.is_night_free_active_now(conn)
+    alert_mb = rt.ipv4_leak_alert_mb(conn)
+    alert_threshold_bytes = alert_mb * 1024 * 1024 if alert_mb > 0 else 0
+    partial_read = (
+        ok_families is not None
+        and len(ok_families) < 2
+        and (
+            (rt.command_exists("iptables-save") and "v4" not in ok_families)
+            or (rt.command_exists("ip6tables-save") and "v6" not in ok_families)
+        )
+    )
+    if partial_read:
+        return seen, users, today_cn
+
+    stamp = rt.now_iso()
     for row in users:
-        current = counters.get(row["id"], {"up": 0, "down": 0})
+        uid = int(row["id"])
+        row_keys = row.keys()
+        current = counters.get(uid, {"up": 0, "down": 0})
         old_up = row["last_upload_counter"]
         old_down = row["last_download_counter"]
         delta_up = current["up"] - old_up if current["up"] >= old_up else current["up"]
         delta_down = current["down"] - old_down if current["down"] >= old_down else current["down"]
-        if delta_up == 0 and delta_down == 0 and current["up"] == old_up and current["down"] == old_down:
+
+        fam = family_counters.get(uid, {"v4": 0, "v6": 0})
+        cur_v4 = int(fam.get("v4", 0))
+        cur_v6 = int(fam.get("v6", 0))
+        old_v4 = int(row["last_ipv4_counter"]) if "last_ipv4_counter" in row_keys else 0
+        old_v6 = int(row["last_ipv6_counter"]) if "last_ipv6_counter" in row_keys else 0
+        dv4 = cur_v4 - old_v4 if cur_v4 >= old_v4 else cur_v4
+        dv6 = cur_v6 - old_v6 if cur_v6 >= old_v6 else cur_v6
+        daytime_dv4 = 0 if night_active else dv4
+
+        if (
+            delta_up == 0 and delta_down == 0
+            and current["up"] == old_up and current["down"] == old_down
+            and dv4 == 0 and dv6 == 0
+            and cur_v4 == old_v4 and cur_v6 == old_v6
+        ):
             continue
         conn.execute(
             """UPDATE users SET upload_bytes=upload_bytes+?, download_bytes=download_bytes+?,
-               last_upload_counter=?, last_download_counter=?, updated_at=? WHERE id=?""",
-            (delta_up, delta_down, current["up"], current["down"], rt.now_iso(), row["id"]),
+               last_upload_counter=?, last_download_counter=?,
+               last_ipv4_counter=?, last_ipv6_counter=?,
+               updated_at=? WHERE id=?""",
+            (delta_up, delta_down, current["up"], current["down"], cur_v4, cur_v6, stamp, uid),
         )
-        if delta_up > 0 or delta_down > 0:
+        if delta_up > 0 or delta_down > 0 or dv4 > 0 or dv6 > 0:
             server_delta_up += delta_up
             server_delta_down += delta_down
             conn.execute(
-                """INSERT INTO daily_usage(day, user_id, upload_bytes, download_bytes)
-                   VALUES (?, ?, ?, ?)
+                """INSERT INTO daily_usage(day, user_id, upload_bytes, download_bytes, ipv4_bytes, ipv6_bytes, daytime_ipv4_bytes)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(day, user_id) DO UPDATE SET
                        upload_bytes = upload_bytes + excluded.upload_bytes,
-                       download_bytes = download_bytes + excluded.download_bytes""",
-                (today_cn, row["id"], delta_up, delta_down),
+                       download_bytes = download_bytes + excluded.download_bytes,
+                       ipv4_bytes = ipv4_bytes + excluded.ipv4_bytes,
+                       ipv6_bytes = ipv6_bytes + excluded.ipv6_bytes,
+                       daytime_ipv4_bytes = daytime_ipv4_bytes + excluded.daytime_ipv4_bytes""",
+                (today_cn, uid, delta_up, delta_down, dv4, dv6, daytime_dv4),
             )
+            if alert_threshold_bytes > 0 and daytime_dv4 > 0 and not row["is_admin"]:
+                drow = conn.execute(
+                    "SELECT daytime_ipv4_bytes FROM daily_usage WHERE day=? AND user_id=?",
+                    (today_cn, uid),
+                ).fetchone()
+                if drow is not None and int(drow["daytime_ipv4_bytes"]) >= alert_threshold_bytes:
+                    conn.execute(
+                        "UPDATE users SET last_ipv4_leak_at=? WHERE id=?",
+                        (stamp, uid),
+                    )
         wrote_usage = True
     if server_delta_up > 0 or server_delta_down > 0:
         rt.add_server_cycle_usage(conn, server_delta_up, server_delta_down)
@@ -300,7 +349,7 @@ def web_history_payload(
     start_date = end_date - dt.timedelta(days=days - 1)
     start_str = start_date.isoformat()
     cleaned_user = username.strip()
-    by_day: dict[str, tuple[int, int]] = {}
+    by_day: dict[str, tuple[int, int, int, int, int]] = {}
     if cleaned_user:
         if not rt.USERNAME_RE.fullmatch(cleaned_user):
             raise WebRequestError(400, "用户名格式无效。")
@@ -310,34 +359,54 @@ def web_history_payload(
         if user_row is None:
             raise WebRequestError(404, "用户不存在。")
         rows = conn.execute(
-            """SELECT day, upload_bytes, download_bytes FROM daily_usage
+            """SELECT day, upload_bytes, download_bytes,
+                      ipv4_bytes, ipv6_bytes, daytime_ipv4_bytes
+               FROM daily_usage
                WHERE user_id=? AND day>=? AND day<=?""",
             (user_row["id"], start_str, today_cn),
         ).fetchall()
     else:
         rows = conn.execute(
             """SELECT day, COALESCE(SUM(upload_bytes), 0) AS upload_bytes,
-                      COALESCE(SUM(download_bytes), 0) AS download_bytes
+                      COALESCE(SUM(download_bytes), 0) AS download_bytes,
+                      COALESCE(SUM(ipv4_bytes), 0) AS ipv4_bytes,
+                      COALESCE(SUM(ipv6_bytes), 0) AS ipv6_bytes,
+                      COALESCE(SUM(daytime_ipv4_bytes), 0) AS daytime_ipv4_bytes
                FROM daily_usage
                WHERE day>=? AND day<=?
                GROUP BY day""",
             (start_str, today_cn),
         ).fetchall()
     for row in rows:
-        by_day[row["day"]] = (int(row["upload_bytes"]), int(row["download_bytes"]))
+        by_day[row["day"]] = (
+            int(row["upload_bytes"]),
+            int(row["download_bytes"]),
+            int(row["ipv4_bytes"]),
+            int(row["ipv6_bytes"]),
+            int(row["daytime_ipv4_bytes"]),
+        )
     series: list[dict[str, object]] = []
     total_up = 0
     total_down = 0
+    total_v4 = 0
+    total_v6 = 0
+    total_daytime_v4 = 0
     for offset in range(days):
         day_str = (start_date + dt.timedelta(days=offset)).isoformat()
-        up, down = by_day.get(day_str, (0, 0))
+        up, down, v4, v6, dt_v4 = by_day.get(day_str, (0, 0, 0, 0, 0))
         total_up += up
         total_down += down
+        total_v4 += v4
+        total_v6 += v6
+        total_daytime_v4 += dt_v4
         series.append({
             "day": day_str,
             "upload_bytes": up,
             "download_bytes": down,
             "used_bytes": up + down,
+            "ipv4_bytes": v4,
+            "ipv6_bytes": v6,
+            "daytime_ipv4_bytes": dt_v4,
         })
     return {
         "days": days,
@@ -346,6 +415,9 @@ def web_history_payload(
         "total_upload_bytes": total_up,
         "total_download_bytes": total_down,
         "total_used_bytes": total_up + total_down,
+        "total_ipv4_bytes": total_v4,
+        "total_ipv6_bytes": total_v6,
+        "total_daytime_ipv4_bytes": total_daytime_v4,
         "series": series,
     }
 
@@ -357,6 +429,8 @@ def web_user_payload(
     speed_bps: int | None = None,
     server_usage: tuple[int, int] | None = None,
     cycle_info: dict[str, object] | None = None,
+    today_family: tuple[int, int, int] | None = None,
+    leak_alert_mb: int = 0,
 ) -> dict[str, object]:
     used = row["upload_bytes"] + row["download_bytes"]
     quota = row["quota_bytes"]
@@ -368,6 +442,15 @@ def web_user_payload(
         else rt.DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
     )
     info = cycle_info or {}
+    t_v4, t_v6, t_dt_v4 = today_family if today_family is not None else (0, 0, 0)
+    fam_total = t_v4 + t_v6
+    v4_ratio = round((t_v4 * 100.0) / fam_total, 1) if fam_total > 0 else 0.0
+    leak_at = row["last_ipv4_leak_at"] if "last_ipv4_leak_at" in row.keys() else ""
+    leak_alert = bool(
+        not row["is_admin"]
+        and leak_alert_mb > 0
+        and t_dt_v4 >= leak_alert_mb * 1024 * 1024
+    )
     return {
         "username": row["username"],
         "is_admin": bool(row["is_admin"]),
@@ -392,6 +475,12 @@ def web_user_payload(
         "up_mbps": 0 if row["is_admin"] else (int(row["up_mbps"]) if "up_mbps" in row.keys() else 0),
         "access_stack": access_stack,
         "last_access_stack": last_access_stack,
+        "today_ipv4_bytes": t_v4,
+        "today_ipv6_bytes": t_v6,
+        "today_daytime_ipv4_bytes": t_dt_v4,
+        "ipv4_ratio_percent": v4_ratio,
+        "last_ipv4_leak_at": leak_at,
+        "ipv4_leak_alert": leak_alert,
         "hysteria2_port": row["port"],
         "tuic_port": row["tuic_port"],
         "upload_bytes": row["upload_bytes"],
@@ -420,7 +509,19 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
     total_speed, speeds = rt.measure_speeds(rows)
     monthly_quota = rt.server_monthly_quota(conn)
     srv_reset_day = rt.billing_reset_day(conn)
-    today_date = dt.date.fromisoformat(rt.today_cn_str())
+    today_str = rt.today_cn_str()
+    today_date = dt.date.fromisoformat(today_str)
+    leak_alert_mb = rt.ipv4_leak_alert_mb(conn)
+    family_by_user: dict[int, tuple[int, int, int]] = {}
+    for drow in conn.execute(
+        "SELECT user_id, ipv4_bytes, ipv6_bytes, daytime_ipv4_bytes FROM daily_usage WHERE day=?",
+        (today_str,),
+    ).fetchall():
+        family_by_user[int(drow["user_id"])] = (
+            int(drow["ipv4_bytes"]),
+            int(drow["ipv6_bytes"]),
+            int(drow["daytime_ipv4_bytes"]),
+        )
     server_up, server_down = rt.server_cycle_usage(conn)
     total_up = server_up
     total_down = server_down
@@ -429,10 +530,11 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
     return {
         "admin": admin["username"],
         "refreshed_at": rt.now_iso(),
-        "today_cn": rt.today_cn_str(),
+        "today_cn": today_str,
         "traffic_month": rt.current_billing_cycle(conn),
         "billing_reset_day": srv_reset_day,
         "auto_disable_over_quota": rt.auto_disable_over_quota(conn),
+        "ipv4_leak_alert_mb": leak_alert_mb,
         "server_monthly_quota_bytes": monthly_quota,
         "server_monthly_quota_tb": round(monthly_quota / rt.TIB, 6),
         "server_monthly_remaining_bytes": max(monthly_quota - total_used, 0),
@@ -460,6 +562,8 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
                 cycle_info=rt.user_cycle_info(
                     conn, row, server_reset_day=srv_reset_day, today=today_date
                 ),
+                today_family=family_by_user.get(int(row["id"]), (0, 0, 0)),
+                leak_alert_mb=leak_alert_mb,
             )
             for row in rows
         ],

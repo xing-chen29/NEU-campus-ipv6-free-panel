@@ -97,8 +97,8 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
   use-hosts: true
-  default-nameserver: [223.5.5.5, 119.29.29.29]
-  nameserver: [223.5.5.5, 119.29.29.29]
+  default-nameserver: ['2400:3200::1', '2402:4e00::', '223.5.5.5', '119.29.29.29']
+  nameserver: ['2400:3200::1', '2402:4e00::', '223.5.5.5', '119.29.29.29']
 proxy-providers:
   所有节点:
     type: http
@@ -141,10 +141,6 @@ proxy-groups:
     proxies: [REJECT, DIRECT]
 rules:
   - PROCESS-NAME,tailscaled.exe,DIRECT
-  - PROCESS-NAME,GameViewer.exe,DIRECT
-  - PROCESS-NAME,Moonlight.exe,DIRECT
-  - PROCESS-NAME,Sunshine.exe,DIRECT
-  - PROCESS-NAME,ToDesk.exe,DIRECT
   - DOMAIN-SUFFIX,neu.edu.cn,DIRECT
   - RULE-SET,reject,🛑 全球拦截
   - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
@@ -173,6 +169,10 @@ http {
   server_tokens off;
   sendfile on;
   keepalive_timeout 65;
+  upstream sb_user_web {
+    server 127.0.0.1:${web_port};
+    keepalive 16;
+  }
   server {
     listen ${http_port};
 ${listen_v6}
@@ -180,8 +180,14 @@ ${listen_v6}
     client_max_body_size 64k;
     access_log off;
     location ~ "^/user/[a-f0-9]{64}/(campus|normal|clash-campus-free|proxies|direct-rules)$" {
-      proxy_pass http://127.0.0.1:${web_port};
+      proxy_pass http://sb_user_web;
       proxy_http_version 1.1;
+      proxy_set_header Connection "";
+      proxy_connect_timeout 5s;
+      proxy_read_timeout 30s;
+      proxy_send_timeout 30s;
+      proxy_next_upstream error timeout http_502 http_503;
+      proxy_next_upstream_tries 2;
       proxy_set_header Host \$host;
       proxy_set_header X-Real-IP \$remote_addr;
       proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
@@ -189,11 +195,14 @@ ${listen_v6}
       proxy_redirect off;
     }
     location ~ "^/admin(?:/(?:login/[a-f0-9]{64}|static/[A-Za-z0-9_./-]+|api(?:/.*)?))?/?$" {
-      proxy_pass http://127.0.0.1:${web_port};
+      proxy_pass http://sb_user_web;
       proxy_http_version 1.1;
+      proxy_set_header Connection "";
       proxy_connect_timeout 10s;
       proxy_read_timeout 180s;
       proxy_send_timeout 180s;
+      proxy_next_upstream error timeout http_502 http_503;
+      proxy_next_upstream_tries 2;
       proxy_set_header Host \$host;
       proxy_set_header X-Real-IP \$remote_addr;
       proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;

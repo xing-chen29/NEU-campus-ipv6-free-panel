@@ -54,3 +54,9 @@
 
 ## 13. 纯新装`install.sh`体系与独立`sb-user-nginx.service`
 - **采用方案**：放弃对旧版`sing-box.sh`（Base64嵌包）与`--UPGRADE`的向后兼容包袱，聚焦全新Ubuntu 20.04+/Debian 11+双栈VPS；通过`install.sh`+`install/{01_env,02_core,03_panel}.sh`完成内核sysctl调优（`/etc/sysctl.d/99-neu-bbr.conf`）、独立`sb-user-nginx.service`（`Type=forking`+`PIDFile=/etc/sing-box/nginx.pid`）托管与有序初始化，并由GitHub Actions自动构建扁平`neu-panel-<tag>.tar.gz`与`SHA256SUMS`校验发布包。
+
+## 14. `/admin`文案精简与按钮无状态文字
+- **采用方案**：按`ux-writer`规范清理`/admin`可见文案——移除按钮`loadingText`（禁用态保持原动作名，进度由遮罩承担）、移出`Linux HTB + prio + fq_codel`/`prio 0`/`Linux tc`等底层实现词、精简夜间免费直连说明并去掉升级过渡话术、统一`订阅链接`术语与`0表示不限量`表述，全文统一中文与英文/数字间不加空格。
+
+## 15. 用户卡片标识固定下置（桌面与手机统一）
+- **采用方案**：普通用户卡片`.u-top`固定为`flex-direction: column; align-items: stretch; gap: 10px;`（`.u-id`为`flex: 0 0 auto`），标识统一放在用户名与端口下方一行，`.u-foot`设置`margin-top: auto`保证左右卡片`管理`按钮底齐；管理员通栏卡片（`.admin-card`）宽度充足，标识维持右上角不变。

@@ -242,8 +242,11 @@ rules:
         self.assertNotIn("1.12.12.12", core_sh)
         self.assertIn("DOMAIN-SUFFIX,neu.edu.cn,DIRECT", core_sh)
         self.assertIn("PROCESS-NAME,tailscaled.exe,DIRECT", core_sh)
-        self.assertIn("PROCESS-NAME,GameViewer.exe,DIRECT", core_sh)
-        self.assertIn("PROCESS-NAME,ToDesk.exe,DIRECT", core_sh)
+        # Remote desktop processes moved out of hardcoded template into opt-in remote_apps group.
+        self.assertNotIn("PROCESS-NAME,GameViewer.exe,DIRECT", core_sh)
+        self.assertNotIn("PROCESS-NAME,ToDesk.exe,DIRECT", core_sh)
+        self.assertIn("2400:3200::1", core_sh)
+        self.assertIn("upstream sb_user_web", core_sh)
         self.assertIn("- IP-CIDR,10.0.0.0/8,DIRECT,no-resolve", core_sh)
         self.assertNotIn("IP-CIDR6,::/0", core_sh)
         self.assertNotIn("- IP-CIDR,10.0.0.0/8,DIRECT\n", core_sh)
@@ -301,9 +304,10 @@ rules:
             self.assertIn("proxies: []\n", alice_config)
             self.assertIn("proxies: []\n", admin_config)
             self.assertIn(f"/user/{users[1]['token']}/proxies", alice_config)
-            self.assertIn(f"url: http://198.51.100.1:8443/user/{users[1]['token']}/proxies", alice_config)
+            self.assertIn(f"url: http://[2001:db8::1]:8443/user/{users[1]['token']}/proxies", alice_config)
             self.assertNotIn("old-token/proxies", alice_config)
-            self.assertIn("interval: 300", alice_config)
+            self.assertNotIn("所有节点", alice_config)
+            self.assertIn("interval: 60", alice_config)
             self.assertIn("rule-providers:\n  reject:", alice_config)
             self.assertIn("RULE-SET,reject,REJECT", alice_config)
 
@@ -2284,13 +2288,13 @@ rules:
             sb_user.cmd_add(conn, argparse.Namespace(username="admin", quota_gb="0"))
             sb_user.cmd_add(conn, argparse.Namespace(username="alice", quota_gb="50", sub_mode="campus"))
             sb_user.cmd_add(conn, argparse.Namespace(username="bob", quota_gb="50", sub_mode="normal"))
-            # Verify defaults: disabled, 00:00-05:00 -> effective 00:01-04:57
+            # Verify defaults: disabled, 00:00-05:00 -> effective 00:02-04:55
             st0 = sb_user.night_free_status(conn, now=dt.datetime(2026, 12, 13, 2, 0, tzinfo=sb_user.TZ_CN))
             self.assertFalse(st0["enabled"])
             self.assertEqual(st0["start_time"], "00:00")
             self.assertEqual(st0["end_time"], "05:00")
-            self.assertEqual(st0["effective_start"], "00:01")
-            self.assertEqual(st0["effective_end"], "04:57")
+            self.assertEqual(st0["effective_start"], "00:02")
+            self.assertEqual(st0["effective_end"], "04:55")
             self.assertTrue(st0["in_window_now"])
             self.assertFalse(st0["active_now"])
 
@@ -2321,15 +2325,16 @@ rules:
             self.assertNotIn("night-cn-direct", bob_cfg)
             self.assertNotIn("pool=auto", bob_cfg)
 
-            # Buffer minute boundary checks for 00:00-05:00 (effective [00:01, 04:57))
+            # Buffer minute boundary checks for 00:00-05:00 (effective [00:02, 04:55))
             sb_user.set_night_free_enabled(conn, True)
             for hh, mm, expected in (
                 (23, 59, False),
-                (0, 0, False),   # 1-min start delay
-                (0, 1, True),    # active!
+                (0, 0, False),
+                (0, 1, False),   # 2-min start delay
+                (0, 2, True),    # active!
                 (2, 30, True),
-                (4, 56, True),
-                (4, 57, False),  # 3-min early cutback before 05:00!
+                (4, 54, True),
+                (4, 55, False),  # 5-min early cutback before 05:00!
                 (5, 0, False),
                 (12, 0, False),
             ):
@@ -2340,14 +2345,15 @@ rules:
                     f"unexpected active state at {hh:02d}:{mm:02d}",
                 )
 
-            # Cross-midnight window check: 23:30-05:30 -> effective [23:31, 05:27)
+            # Cross-midnight window check: 23:30-05:30 -> effective [23:32, 05:25)
             sb_user.set_night_free_window(conn, "23:30", "05:30")
             for hh, mm, expected in (
                 (23, 30, False),
-                (23, 31, True),
+                (23, 31, False),
+                (23, 32, True),
                 (0, 0, True),
-                (5, 26, True),
-                (5, 27, False),
+                (5, 24, True),
+                (5, 25, False),
                 (14, 0, False),
             ):
                 t_cn = dt.datetime(2026, 12, 13, hh, mm, 0, tzinfo=sb_user.TZ_CN)

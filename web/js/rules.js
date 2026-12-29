@@ -1,6 +1,6 @@
 import { $, escapeHtml, mutate, reloadUsers, request, state, toast } from './api.js';
 
-const ALL_GROUPS_FALLBACK = ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6'];
+const ALL_GROUPS_FALLBACK = ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6', 'remote_apps'];
 
 const MULTI_PART_SUFFIXES = new Set([
   'edu.cn', 'gov.cn', 'com.cn', 'net.cn', 'org.cn', 'ac.cn', 'mil.cn',
@@ -15,13 +15,15 @@ const MULTI_PART_SUFFIXES = new Set([
 
 const DR_IP_GROUP_ID = 'direct_ips';
 const DR_CN_IPV6_GROUP_ID = 'cn_ipv6';
+const DR_REMOTE_APPS_GROUP_ID = 'remote_apps';
 const DR_GROUP_META = {
-  cn_papers: { title: '中文论文库', desc: '知网 / 万方 / 维普 / 超星等' },
-  en_papers: { title: '英文论文库', desc: 'IEEE / Elsevier / Springer / Nature 等' },
-  campus_common: { title: '教育网 edu.cn', desc: '全国高校及科研院所域名' },
-  custom: { title: '自定义直连网站', desc: '手动添加的其他论文或校园站点' },
+  cn_papers: { title: '中文论文库', desc: '知网 / 万方 / 维普 / 超星等（双栈直连，认证需要，可能产生校园网IPv4流量）' },
+  en_papers: { title: '英文论文库', desc: 'IEEE / Elsevier / Springer / Nature 等（双栈直连，认证需要，可能产生校园网IPv4流量）' },
+  campus_common: { title: '教育网 edu.cn', desc: '全国高校及科研院所域名（双栈直连，可能产生校园网IPv4流量）' },
+  custom: { title: '自定义直连网站', desc: '支持在「双栈直连」与「纯IPv6直连」间切换；普通非认证站点建议优先用纯IPv6直连防扣费' },
   direct_ips: { title: 'IP直连', desc: '单个IPv4/IPv6或CIDR网段（自动附加no-resolve，不参与网页测速）' },
-  cn_ipv6: { title: '国内IPv6直连', desc: '仅校园免流模式生效 · 强制纯IPv6直连（绝不走校园网付费IPv4），客户端可在「6️⃣ 国内IPv6直连」组一键切回节点' }
+  cn_ipv6: { title: '国内IPv6直连', desc: '仅校园免流模式生效 · 强制纯IPv6直连（绝不走校园网付费IPv4），客户端可在「6️⃣ 国内IPv6直连」组一键切回节点' },
+  remote_apps: { title: '远控软件进程', desc: '默认关闭 · 开启后按进程名直连（双栈直连，白天使用远控会产生校园网IPv4流量）' }
 };
 
 const GROUP_ALIAS_MAP = {
@@ -30,7 +32,8 @@ const GROUP_ALIAS_MAP = {
   campus_common: 'campus_common', '教育网 edu.cn': 'campus_common', '教育网edu.cn': 'campus_common', '教育网': 'campus_common', '校园网': 'campus_common',
   custom: 'custom', '自定义直连网站': 'custom', '自定义直连': 'custom', '自定义': 'custom',
   direct_ips: 'direct_ips', 'ip直连': 'direct_ips', 'ip': 'direct_ips', 'cidr': 'direct_ips',
-  cn_ipv6: 'cn_ipv6', '国内ipv6直连': 'cn_ipv6', '国内ipv6': 'cn_ipv6', 'ipv6直连': 'cn_ipv6'
+  cn_ipv6: 'cn_ipv6', '国内ipv6直连': 'cn_ipv6', '国内ipv6': 'cn_ipv6', 'ipv6直连': 'cn_ipv6',
+  remote_apps: 'remote_apps', '远控软件进程': 'remote_apps', '远控软件': 'remote_apps', '远控进程': 'remote_apps'
 };
 
 function isValidIpv4(ip) {
@@ -104,10 +107,16 @@ function normalizeDirectIpInput(raw) {
   return { value: '', error: '请输入有效的IPv4/IPv6地址或CIDR网段' };
 }
 
-function formatDirectRuleDisplay(gid, value) {
+function formatDirectRuleDisplay(gid, value, mode = 'dual_stack') {
   if (gid === DR_IP_GROUP_ID) {
     const isV6 = String(value || '').includes(':');
     return `${isV6 ? 'IP-CIDR6' : 'IP-CIDR'},${value},DIRECT,no-resolve`;
+  }
+  if (gid === DR_REMOTE_APPS_GROUP_ID) {
+    return `PROCESS-NAME,${value},DIRECT`;
+  }
+  if (gid === DR_CN_IPV6_GROUP_ID || (gid === 'custom' && mode === 'pure_ipv6')) {
+    return `DOMAIN-SUFFIX,${value} → 纯IPv6直连`;
   }
   return `DOMAIN-SUFFIX,${value}`;
 }
@@ -250,7 +259,7 @@ function renderDomainCheckBadge(domain) {
 }
 
 function collectGroupDomains(gid) {
-  if (gid === DR_IP_GROUP_ID) return [];
+  if (gid === DR_IP_GROUP_ID || gid === DR_REMOTE_APPS_GROUP_ID) return [];
   const info = getPresetInfo(gid);
   const list = info.domains.map(d => d.domain);
   (state.drData.custom_entries || []).forEach(e => {
@@ -263,7 +272,7 @@ function collectAllDirectDomains() {
   const all = [];
   const seen = new Set();
   getGroupIds().forEach(gid => {
-    if (gid === DR_IP_GROUP_ID) return;
+    if (gid === DR_IP_GROUP_ID || gid === DR_REMOTE_APPS_GROUP_ID) return;
     collectGroupDomains(gid).forEach(d => {
       if (!seen.has(d)) { seen.add(d); all.push(d); }
     });
@@ -276,7 +285,7 @@ export async function runAllDirectDomainChecks() {
   const normalDomains = [];
   const normalSeen = new Set();
   getGroupIds().forEach(gid => {
-    if (gid === DR_IP_GROUP_ID || gid === DR_CN_IPV6_GROUP_ID) return;
+    if (gid === DR_IP_GROUP_ID || gid === DR_CN_IPV6_GROUP_ID || gid === DR_REMOTE_APPS_GROUP_ID) return;
     collectGroupDomains(gid).forEach(d => {
       if (!normalSeen.has(d)) { normalSeen.add(d); normalDomains.push(d); }
     });
@@ -466,6 +475,8 @@ export function renderDirectRules() {
   const isGroupOn = enabledSet.has(activeCat);
   const isIpGroup = activeCat === DR_IP_GROUP_ID;
   const isCnV6Group = activeCat === DR_CN_IPV6_GROUP_ID;
+  const isRemoteGroup = activeCat === DR_REMOTE_APPS_GROUP_ID;
+  const isCustomGroup = activeCat === 'custom';
   const customInGroup = customEntries
     .map((entry, idx) => ({ entry, idx }))
     .filter(item => item.entry.group === activeCat);
@@ -473,13 +484,19 @@ export function renderDirectRules() {
   const customCards = customInGroup.map(({ entry, idx }) => {
     const isOn = entry.enabled !== false;
     const isV6 = String(entry.domain || '').includes(':');
+    const isPureV6 = isCnV6Group || (isCustomGroup && entry.mode === 'pure_ipv6');
     const tagHtml = isIpGroup
       ? `<span class="ip-fam${isV6 ? ' v6' : ''}" style="margin-left:5px">${isV6 ? 'IPv6' : 'IPv4'}</span>`
-      : (isCnV6Group
-        ? '<span class="ip-fam v6" style="margin-left:5px">IPv6</span><span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>'
-        : '<span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>');
-    const checkHtml = isIpGroup ? '' : renderDomainCheckBadge(entry.domain);
-    const ruleDisp = formatDirectRuleDisplay(activeCat, entry.domain);
+      : (isRemoteGroup
+        ? '<span class="badge warn" style="font-size:10px;padding:1px 6px;margin-left:5px">双栈进程</span>'
+        : (isPureV6
+          ? '<span class="ip-fam v6" style="margin-left:5px">纯IPv6</span><span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>'
+          : '<span class="badge warn" style="font-size:10px;padding:1px 6px;margin-left:5px">双栈</span><span class="badge accent" style="font-size:10px;padding:1px 6px;margin-left:4px">新增</span>'));
+    const checkHtml = (isIpGroup || isRemoteGroup) ? '' : renderDomainCheckBadge(entry.domain);
+    const modeToggleHtml = isCustomGroup
+      ? `<button class="btn sm" type="button" data-dr-toggle-mode="${idx}" title="切换纯IPv6直连或双栈直连">${entry.mode === 'pure_ipv6' ? '切双栈' : '切纯v6'}</button>`
+      : '';
+    const ruleDisp = formatDirectRuleDisplay(activeCat, entry.domain, entry.mode || 'dual_stack');
     return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
       <div style="min-width:0">
         <div class="site-name">${escapeHtml(entry.label || entry.domain)}${tagHtml}</div>
@@ -487,6 +504,7 @@ export function renderDirectRules() {
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
         ${checkHtml}
+        ${modeToggleHtml}
         <button class="switch${isOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isOn}" data-dr-toggle-custom="${idx}" aria-label="开关 ${escapeHtml(entry.domain)}"></button>
         <button class="btn sm danger" type="button" data-dr-del-custom="${idx}">删</button>
       </div>
@@ -495,14 +513,17 @@ export function renderDirectRules() {
 
   const presetCards = info.domains.map(item => {
     const isOn = !disabledSet.has(item.domain);
-    const v6Badge = isCnV6Group ? '<span class="ip-fam v6" style="margin-left:5px">IPv6</span>' : '';
+    const v6Badge = isCnV6Group
+      ? '<span class="ip-fam v6" style="margin-left:5px">纯IPv6</span>'
+      : (isRemoteGroup ? '<span class="badge warn" style="font-size:10px;padding:1px 6px;margin-left:5px">双栈</span>' : '');
+    const presetDisp = isRemoteGroup ? `PROCESS-NAME,${item.domain},DIRECT` : `DOMAIN-SUFFIX,${item.domain}`;
     return `<div class="site-item${!isGroupOn || !isOn ? ' off' : ''}">
       <div style="min-width:0">
         <div class="site-name">${escapeHtml(item.label || item.domain)}${v6Badge}</div>
-        <div class="site-domain">DOMAIN-SUFFIX,${escapeHtml(item.domain)}</div>
+        <div class="site-domain">${escapeHtml(presetDisp)}</div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex:0 0 auto">
-        ${renderDomainCheckBadge(item.domain)}
+        ${isRemoteGroup ? '' : renderDomainCheckBadge(item.domain)}
         <button class="switch${isOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isOn}" data-dr-toggle-preset="${escapeHtml(item.domain)}" aria-label="开关 ${escapeHtml(item.domain)}"></button>
       </div>
     </div>`;
@@ -531,7 +552,7 @@ export function renderDirectRules() {
   }
 
   let batchBarHtml = '';
-  if (!isIpGroup) {
+  if (!isIpGroup && !isRemoteGroup) {
     const groupDomains = collectGroupDomains(activeCat);
     const groupSummary = summarizeChecks(groupDomains);
     const groupAvgHtml = groupSummary.avg !== null
@@ -550,13 +571,17 @@ export function renderDirectRules() {
 
   const inputPlaceholder = isIpGroup
     ? '输入IPv4/IPv6地址或CIDR网段，如 2607:xxxx::1 或 202.118.0.0/19'
-    : `粘贴网址或域名添加到「${escapeHtml(info.title)}」，如 https://lib.neu.edu.cn/path`;
+    : (isRemoteGroup
+      ? '输入进程名，如 ToDesk.exe 或 GameViewer.exe'
+      : `粘贴网址或域名添加到「${escapeHtml(info.title)}」，如 https://lib.neu.edu.cn/path`);
   const defaultPreview = isIpGroup
     ? '支持单个IPv4/IPv6（自动补/32或/128）、CIDR网段或Clash规则行，自动附加no-resolve并禁止0.0.0.0/0与::/0'
-    : '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）';
+    : (isRemoteGroup
+      ? '默认关闭；按进程名直连可能产生校园网IPv4流量，仅在明确需要时开启'
+      : '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）');
   const emptyHint = isIpGroup
     ? '暂无IP直连规则，在上方输入IP/网段或点击本机IPv6快捷按钮即可添加'
-    : '暂无网站，在上方输入网址或域名即可添加';
+    : (isRemoteGroup ? '暂无自定义远控进程' : '暂无网站，在上方输入网址或域名即可添加');
 
   rulesDetail.innerHTML = `
     <div class="rules-detail-head">
@@ -583,6 +608,7 @@ export async function addDirectRuleFromBar() {
   if (!domainInput) return;
   const gid = state.drActiveCat;
   const isIpGroup = gid === DR_IP_GROUP_ID;
+  const isRemoteGroup = gid === DR_REMOTE_APPS_GROUP_ID;
   let value = '';
   if (isIpGroup) {
     const parsed = normalizeDirectIpInput(domainInput.value);
@@ -592,6 +618,14 @@ export async function addDirectRuleFromBar() {
       return;
     }
     value = parsed.value;
+  } else if (isRemoteGroup) {
+    const rawProc = domainInput.value.trim().replace(/^-\s*/, '').replace(/^PROCESS-NAME,/i, '').split(',')[0].trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$/.test(rawProc)) {
+      toast('请输入合法进程名（如 ToDesk.exe）', true);
+      domainInput.focus();
+      return;
+    }
+    value = rawProc;
   } else {
     value = normalizeRootDomain(domainInput.value);
     if (!value) {
@@ -765,6 +799,17 @@ export function initRules() {
         }
         return;
       }
+      if (state.drActiveCat === DR_REMOTE_APPS_GROUP_ID) {
+        const rawProc = raw.replace(/^-\s*/, '').replace(/^PROCESS-NAME,/i, '').split(',')[0].trim();
+        if (/^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$/.test(rawProc)) {
+          preview.className = 'add-preview ok';
+          preview.textContent = `将添加：PROCESS-NAME,${rawProc},DIRECT`;
+        } else {
+          preview.className = 'add-preview err';
+          preview.textContent = '请输入合法进程名（如 ToDesk.exe）';
+        }
+        return;
+      }
       const dom = normalizeRootDomain(raw);
       if (dom) {
         preview.className = 'add-preview ok';
@@ -831,6 +876,21 @@ export function initRules() {
           disabled_domains: Array.from(set),
           custom_entries: state.drData.custom_entries
         }, `${dom} 已${turningOn ? '启用' : '停用'}`);
+        return;
+      }
+      if (btn.dataset.drToggleMode !== undefined) {
+        const idx = Number(btn.dataset.drToggleMode);
+        const next = (state.drData.custom_entries || []).map((item, i) => {
+          if (i !== idx) return item;
+          const nextMode = item.mode === 'pure_ipv6' ? 'dual_stack' : 'pure_ipv6';
+          return { ...item, mode: nextMode };
+        });
+        const target = next[idx];
+        await saveDirectRules({
+          enabled_groups: state.drData.enabled_groups,
+          disabled_domains: state.drData.disabled_domains,
+          custom_entries: next
+        }, target ? `${target.domain} 已切换为${target.mode === 'pure_ipv6' ? '纯IPv6直连' : '双栈直连'}` : '已更新');
         return;
       }
       if (btn.dataset.drToggleCustom !== undefined) {

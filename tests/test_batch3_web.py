@@ -19,7 +19,7 @@ WEB = ROOT / "web"
 
 CSS_FILES = ("theme.css", "layout.css", "components.css")
 JS_FILES = ("api.js", "charts.js", "datepicker.js", "rules.js", "settings.js", "users.js", "main.js")
-EXPECTED_GROUPS = "['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6']"
+EXPECTED_GROUPS = "['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6', 'remote_apps']"
 
 
 class TestBatch3Web(unittest.TestCase):

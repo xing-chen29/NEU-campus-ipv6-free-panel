@@ -144,9 +144,13 @@ export function initCharts() {
       $$('#hist-svg .hist-bar.active').forEach(b => b.classList.remove('active'));
       const bar = $(`#hist-svg [data-hist-bar="${idx}"]`);
       if (bar) bar.classList.add('active');
+      const hasFam = Number(item.ipv4_bytes || 0) > 0 || Number(item.ipv6_bytes || 0) > 0;
+      const famHtml = hasFam
+        ? `<div>IPv4：${escapeHtml(formatBytes(item.ipv4_bytes || 0))}（白天${escapeHtml(formatBytes(item.daytime_ipv4_bytes || 0))}）· IPv6：${escapeHtml(formatBytes(item.ipv6_bytes || 0))}</div>`
+        : '';
       tip.innerHTML = `<div style="font-weight:700;margin-bottom:2px">${escapeHtml(item.day)}</div>
         <div>总计：${escapeHtml(formatBytes(item.used_bytes))}</div>
-        <div>上传：${escapeHtml(formatBytes(item.upload_bytes))} · 下载：${escapeHtml(formatBytes(item.download_bytes))}</div>`;
+        <div>上传：${escapeHtml(formatBytes(item.upload_bytes))} · 下载：${escapeHtml(formatBytes(item.download_bytes))}</div>${famHtml}`;
       tip.classList.add('show');
       const wrapRect = $('#hist-wrap').getBoundingClientRect();
       const tipW = tip.offsetWidth || 160;

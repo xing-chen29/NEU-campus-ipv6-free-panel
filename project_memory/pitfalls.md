@@ -86,3 +86,15 @@
 ## 19. 数据库升级热更新并发启动引发`duplicate column name`
 - **现象**：先`systemctl restart sb-user-web.service`紧接着跑`sb-user render`，两进程同时检测到缺列并执行`ALTER TABLE`，后者报错退出。
 - **规避**：`panel/db.py`已通过`_add_column_if_missing()`捕获`duplicate column name`保证幂等；热更新顺序仍保持先`sb-user render`再`systemctl restart sb-user-web.service`。
+
+## 20. HarmonyOS `TunBox`将`type: direct`占位名替换为字面量`DIRECT`并默认选中首组
+- **现象**：旧版Clash订阅顶部注入`📊 本人状态`/`📈 流量统计`等`type: direct`占位节点后，TunBox会把每个占位名都显示成空白`DIRECT`卡片并默认选中，主界面长期显示`已连接 DIRECT`；删除占位组后首次刷新会弹`无法确认原选点，不自动匹配其他节点`（属客户端正常提示，手动进`免流`选一次`♻️ 自动选择`或IPv6节点即可消除）。
+- **规避**：`v2.0.1`起停止注入全部状态/流量占位组，改由`Subscription-Userinfo`响应头与`/admin`展示用量/到期；无`direct`节点时将顶层空`proxies:`规范化为`proxies: []`避免YAML `null`。另外，`campus`圆环显示VPS的IPv4地址可能只是出口IP回显，但仍需确认`🆓 免流节点`选在`♻️ 自动选择`或带IPv6地址的节点。
+
+## 21. `reorder_proxy_groups()`正则切块易在非标准YAML排版下静默丢行
+- **现象**：若用`entry_re.finditer`只拼接匹配到的`4+`空格缩进行，遇到分组内空行、`2`空格嵌套子列表（如`  - REJECT`）或组间注释时会把未匹配行直接丢弃，留下空`proxies:`。
+- **规避**：`panel/clash.py`改为按分组起始行切片，保留组内空行原样；遇到前置非空行（流式写法/注释）、独立注释或非`4+`空格子行时直接原样返回不重排。
+
+## 22. Windows检出CRLF与`read_bytes()`换行差异
+- **现象**：Windows本地git工作区会将index内为`i/lf`的`sing-box.sh`、`install.sh`、`install/*.sh`检出为CRLF，导致本地跑`test_batch2_deploy`/`test_dual_sub_links`报LF断言失败；`test_sb_user.py`读订阅`read_bytes()`也会遇到`\r\n`。
+- **规避**：`test_sb_user.py`对订阅行内容使用`.splitlines()`兼容LF/CRLF；校验`.sh`脚本行尾以`git ls-files --eol`的`i/lf`和Linux CI为准，不要盲目改写git索引。

@@ -244,7 +244,11 @@ class TestPhase1AdminOps(unittest.TestCase):
             admin = db.get_user(conn, "admin")
             alice = db.get_user(conn, "alice")
 
-            # Admin receiving IPv4/dual traffic in campus mode should NEVER see warning
+            # First sample establishes baseline; second sample records live dual-stack delta.
+            netops.update_access_stacks(
+                {int(admin["id"]): {"v4": 0, "v6": 0}},
+                [int(admin["id"])],
+            )
             netops.update_access_stacks(
                 {int(admin["id"]): {"v4": 2048, "v6": 4096}},
                 [int(admin["id"])],
@@ -261,14 +265,14 @@ class TestPhase1AdminOps(unittest.TestCase):
             self.assertFalse(any("有效期" in s for s in admin_campus_items))
             self.assertFalse(any("本月已用" in s for s in admin_campus_items))
             self.assertTrue(any("月池重置:" in s for s in admin_campus_items))
-            self.assertTrue(any("00:01-04:57" in s for s in admin_campus_items))
+            self.assertTrue(any("00:02-04:55" in s for s in admin_campus_items))
             self.assertFalse(any("夜间直连" in s for s in admin_normal_items))
 
             # Non-admin privacy & campus night-free / normal idle
             self.assertFalse(any("全服" in s for s in alice_campus_items))
             self.assertFalse(any("月池重置:" in s for s in alice_campus_items))
             self.assertFalse(any("月池重置:" in s for s in alice_normal_items))
-            self.assertTrue(any("00:01-04:57" in s for s in alice_campus_items))
+            self.assertTrue(any("00:02-04:55" in s for s in alice_campus_items))
             self.assertIn("📡 当前接入: 待连接", alice_normal_items)
 
             # Traffic group uses compact format & separates admin vs regular user

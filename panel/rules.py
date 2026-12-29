@@ -52,6 +52,9 @@ DIRECT_IP_GROUP_ID = "direct_ips"
 DIRECT_CN_IPV6_GROUP_ID = "cn_ipv6"
 
 
+REMOTE_APPS_GROUP_ID = "remote_apps"
+
+
 DIRECT_RULE_GROUP_IDS = (
     "cn_papers",
     "en_papers",
@@ -59,11 +62,13 @@ DIRECT_RULE_GROUP_IDS = (
     "custom",
     DIRECT_IP_GROUP_ID,
     DIRECT_CN_IPV6_GROUP_ID,
+    REMOTE_APPS_GROUP_ID,
 )
 
 
 DEFAULT_USER_DIRECT_RULE_GROUPS_JSON = json.dumps(
-    list(DIRECT_RULE_GROUP_IDS), separators=(",", ":")
+    [gid for gid in DIRECT_RULE_GROUP_IDS if gid != REMOTE_APPS_GROUP_ID],
+    separators=(",", ":"),
 )
 
 
@@ -78,6 +83,7 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
     "cn_papers": {
         "id": "cn_papers",
         "name": "中文论文库",
+        "mode_hint": "dual_stack",
         "domains": [
             {"domain": "cnki.net", "label": "中国知网"},
             {"domain": "wanfangdata.com.cn", "label": "万方数据"},
@@ -90,6 +96,7 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
     "en_papers": {
         "id": "en_papers",
         "name": "英文论文库",
+        "mode_hint": "dual_stack",
         "domains": [
             {"domain": "ieee.org", "label": "IEEE Xplore"},
             {"domain": "sciencedirect.com", "label": "ScienceDirect"},
@@ -116,6 +123,7 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
     "campus_common": {
         "id": "campus_common",
         "name": "教育网 edu.cn",
+        "mode_hint": "dual_stack",
         "domains": [
             {"domain": "edu.cn", "label": "全国高校及科研院所域名"},
         ],
@@ -123,16 +131,19 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
     "custom": {
         "id": "custom",
         "name": "自定义直连网站",
+        "mode_hint": "mixed",
         "domains": [],
     },
     "direct_ips": {
         "id": "direct_ips",
         "name": "IP直连",
+        "mode_hint": "dual_stack",
         "domains": [],
     },
     "cn_ipv6": {
         "id": "cn_ipv6",
         "name": "国内IPv6直连",
+        "mode_hint": "pure_ipv6",
         "domains": [
             {"domain": "bilivideo.com", "label": "B站视频CDN"},
             {"domain": "hdslb.com", "label": "B站图片与静态CDN"},
@@ -152,6 +163,18 @@ DIRECT_RULE_PRESETS: dict[str, dict[str, object]] = {
             {"domain": "iqiyi.com", "label": "爱奇艺"},
             {"domain": "youku.com", "label": "优酷"},
             {"domain": "byr.pt", "label": "北邮人PT"},
+        ],
+    },
+    "remote_apps": {
+        "id": "remote_apps",
+        "name": "远控软件进程",
+        "mode_hint": "dual_stack",
+        "domains": [
+            {"domain": "GameViewer.exe", "label": "UU远程客户端"},
+            {"domain": "GameViewerServer.exe", "label": "UU远程服务"},
+            {"domain": "Moonlight.exe", "label": "Moonlight串流"},
+            {"domain": "Sunshine.exe", "label": "Sunshine串流"},
+            {"domain": "ToDesk.exe", "label": "ToDesk远控"},
         ],
     },
 }
@@ -266,10 +289,41 @@ def normalize_direct_ip(raw: object) -> str:
     return str(network)
 
 
+PROCESS_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,127}$")
+
+
+def normalize_process_name(raw: object) -> str:
+    """Normalize a Clash PROCESS-NAME rule value safely."""
+    if not isinstance(raw, str):
+        raise ManagerError("进程名必须是字符串。")
+    text = raw.strip()
+    if text.startswith("- "):
+        text = text[2:].strip()
+    upper = text.upper()
+    if upper.startswith("PROCESS-NAME,"):
+        parts = text.split(",", 2)
+        text = parts[1].strip().strip("\"'") if len(parts) >= 2 else ""
+    text = text.strip().strip("\"'")
+    if not text or not rt.PROCESS_NAME_RE.fullmatch(text):
+        raise ManagerError(f"无效的进程名：{raw}")
+    return text
+
+
 def normalize_direct_rule_value(group: str, raw: object) -> str:
     if group == rt.DIRECT_IP_GROUP_ID:
         return rt.normalize_direct_ip(raw)
+    if group == rt.REMOTE_APPS_GROUP_ID:
+        return rt.normalize_process_name(raw)
     return rt.normalize_direct_domain(raw)
+
+
+def normalize_direct_entry_mode(group: str, raw: object) -> str:
+    if group == rt.DIRECT_CN_IPV6_GROUP_ID:
+        return "pure_ipv6"
+    if isinstance(raw, str) and raw.strip() in {"pure_ipv6", "dual_stack"}:
+        if group == "custom":
+            return raw.strip()
+    return "dual_stack"
 
 
 def format_direct_ip_rule(cidr: str, *, with_target: bool = True) -> str:
@@ -360,11 +414,13 @@ def load_direct_rules_config(conn: sqlite3.Connection) -> dict[str, object]:
             label = entry.get("label", "")
             label_str = label.strip()[:rt.MAX_NOTE_LENGTH] if isinstance(label, str) else ""
             enabled_val = entry.get("enabled", True)
+            entry_mode = rt.normalize_direct_entry_mode(group, entry.get("mode"))
             custom_entries.append({
                 "group": group,
                 "domain": domain,
                 "label": label_str,
                 "enabled": bool(enabled_val),
+                "mode": entry_mode,
             })
     return {
         "enabled_groups": enabled_groups,
@@ -639,6 +695,10 @@ def save_direct_rules_config(
         enabled_val = entry.get("enabled", True)
         if not isinstance(enabled_val, bool):
             raise ManagerError("custom_entries[].enabled 必须是布尔值。")
+        raw_mode = entry.get("mode")
+        if raw_mode is not None and (not isinstance(raw_mode, str) or raw_mode.strip() not in {"dual_stack", "pure_ipv6"}):
+            raise ManagerError("custom_entries[].mode 必须是 dual_stack 或 pure_ipv6。")
+        entry_mode = rt.normalize_direct_entry_mode(group, raw_mode)
         pair = (group, domain)
         if pair in seen_pairs:
             continue
@@ -648,6 +708,7 @@ def save_direct_rules_config(
             "domain": domain,
             "label": label,
             "enabled": enabled_val,
+            "mode": entry_mode,
         })
     normalized = {
         "enabled_groups": enabled_groups,
@@ -683,7 +744,7 @@ def user_effective_direct_domains(
     disabled_domains = set(config["disabled_domains"])
     domains: set[str] = set()
     for gid in active_groups:
-        if gid in (rt.DIRECT_IP_GROUP_ID, rt.DIRECT_CN_IPV6_GROUP_ID):
+        if gid in (rt.DIRECT_IP_GROUP_ID, rt.DIRECT_CN_IPV6_GROUP_ID, rt.REMOTE_APPS_GROUP_ID):
             continue
         preset = rt.DIRECT_RULE_PRESETS.get(gid)
         if not preset:
@@ -696,10 +757,42 @@ def user_effective_direct_domains(
         if (
             entry["enabled"]
             and entry["group"] in active_groups
-            and entry["group"] not in (rt.DIRECT_IP_GROUP_ID, rt.DIRECT_CN_IPV6_GROUP_ID)
+            and entry["group"] not in (rt.DIRECT_IP_GROUP_ID, rt.DIRECT_CN_IPV6_GROUP_ID, rt.REMOTE_APPS_GROUP_ID)
+            and entry.get("mode", "dual_stack") != "pure_ipv6"
         ):
             domains.add(entry["domain"])
     return sorted(domains)
+
+
+def user_effective_process_rules(
+    conn: sqlite3.Connection,
+    row: sqlite3.Row,
+    cfg: dict[str, object] | None = None,
+) -> list[str]:
+    config = rt.load_direct_rules_config(conn) if cfg is None else cfg
+    global_enabled = set(config["enabled_groups"])
+    if rt.REMOTE_APPS_GROUP_ID not in global_enabled:
+        return []
+    user_groups_raw = (
+        row["direct_rule_groups"]
+        if "direct_rule_groups" in row.keys()
+        else rt.DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
+    )
+    user_enabled = set(rt.parse_user_direct_rule_groups(user_groups_raw))
+    if rt.REMOTE_APPS_GROUP_ID not in user_enabled:
+        return []
+    disabled_raw = set(config["disabled_domains"])
+    procs: set[str] = set()
+    preset = rt.DIRECT_RULE_PRESETS.get(rt.REMOTE_APPS_GROUP_ID)
+    if preset:
+        for item in preset["domains"]:
+            proc = item["domain"]
+            if proc not in disabled_raw and proc.lower() not in {d.lower() for d in disabled_raw}:
+                procs.add(proc)
+    for entry in config["custom_entries"]:
+        if entry["enabled"] and entry["group"] == rt.REMOTE_APPS_GROUP_ID:
+            procs.add(entry["domain"])
+    return sorted(procs)
 
 
 def user_effective_cn_ipv6_domains(
@@ -709,27 +802,33 @@ def user_effective_cn_ipv6_domains(
 ) -> list[str]:
     config = rt.load_direct_rules_config(conn) if cfg is None else cfg
     global_enabled = set(config["enabled_groups"])
-    if rt.DIRECT_CN_IPV6_GROUP_ID not in global_enabled:
-        return []
     user_groups_raw = (
         row["direct_rule_groups"]
         if "direct_rule_groups" in row.keys()
         else rt.DEFAULT_USER_DIRECT_RULE_GROUPS_JSON
     )
     user_enabled = set(rt.parse_user_direct_rule_groups(user_groups_raw))
-    if rt.DIRECT_CN_IPV6_GROUP_ID not in user_enabled:
-        return []
+    active_groups = global_enabled & user_enabled
     disabled_domains = set(config["disabled_domains"])
     domains: set[str] = set()
-    preset = rt.DIRECT_RULE_PRESETS.get(rt.DIRECT_CN_IPV6_GROUP_ID)
-    if preset:
-        for item in preset["domains"]:
-            dom = item["domain"]
-            if dom not in disabled_domains:
-                domains.add(dom)
-    for entry in config["custom_entries"]:
-        if entry["enabled"] and entry["group"] == rt.DIRECT_CN_IPV6_GROUP_ID:
-            domains.add(entry["domain"])
+    if rt.DIRECT_CN_IPV6_GROUP_ID in active_groups:
+        preset = rt.DIRECT_RULE_PRESETS.get(rt.DIRECT_CN_IPV6_GROUP_ID)
+        if preset:
+            for item in preset["domains"]:
+                dom = item["domain"]
+                if dom not in disabled_domains:
+                    domains.add(dom)
+        for entry in config["custom_entries"]:
+            if entry["enabled"] and entry["group"] == rt.DIRECT_CN_IPV6_GROUP_ID:
+                domains.add(entry["domain"])
+    if "custom" in active_groups:
+        for entry in config["custom_entries"]:
+            if (
+                entry["enabled"]
+                and entry["group"] == "custom"
+                and entry.get("mode") == "pure_ipv6"
+            ):
+                domains.add(entry["domain"])
     return sorted(domains)
 
 
@@ -761,8 +860,10 @@ def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) ->
     cfg = rt.load_direct_rules_config(conn)
     domains = rt.user_effective_direct_domains(conn, row, cfg)
     ips = rt.user_effective_direct_ips(conn, row, cfg)
+    procs = rt.user_effective_process_rules(conn, row, cfg)
     lines = [f"  - DOMAIN-SUFFIX,{d}" for d in domains]
     lines.extend(f"  - {rt.format_direct_ip_rule(cidr, with_target=False)}" for cidr in ips)
+    lines.extend(f"  - PROCESS-NAME,{p}" for p in procs)
     if not lines:
         return "payload: []\n"
     return "payload:\n" + "\n".join(lines) + "\n"
@@ -771,8 +872,7 @@ def render_user_direct_rules_yaml(conn: sqlite3.Connection, row: sqlite3.Row) ->
 def render_user_night_cn_rules_yaml(
     conn: sqlite3.Connection, row: sqlite3.Row, *, now: dt.datetime | None = None
 ) -> str:
-    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
-    if sub_mode == "campus" and rt.is_night_free_active_now(conn, now=now):
+    if "campus" in rt.user_allowed_modes(row) and rt.is_night_free_active_now(conn, now=now):
         return "payload:\n  - GEOSITE,cn\n  - GEOIP,CN\n"
     return "payload: []\n"
 
@@ -791,8 +891,7 @@ def render_user_auto_pool_proxies_yaml(
         raw_lines = rt.user_proxy_lines(row, rt.all_users(conn))
     if not raw_lines:
         return "proxies: []\n"
-    sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
-    if sub_mode == "campus" and rt.is_night_free_active_now(conn, now=now):
+    if "campus" in rt.user_allowed_modes(row) and rt.is_night_free_active_now(conn, now=now):
         chosen = raw_lines
     else:
         v6_lines = [
@@ -801,6 +900,6 @@ def render_user_auto_pool_proxies_yaml(
         chosen = v6_lines if v6_lines else raw_lines
     return "proxies:\n" + "\n".join(chosen) + "\n"
 
-__all__ = ['DIRECT_RULES_META_KEY', 'DIRECT_IP_GROUP_ID', 'DIRECT_CN_IPV6_GROUP_ID', 'DIRECT_RULE_GROUP_IDS', 'DEFAULT_USER_DIRECT_RULE_GROUPS_JSON', 'DEFAULT_GLOBAL_DIRECT_RULES', 'DIRECT_RULE_PRESETS', 'CN_IPV6_PROBE_HOSTS', 'CN_IPV6_DOH_ECS', 'NEU_CAMPUS_BUILTIN_RULES', 'MULTI_PART_PUBLIC_SUFFIXES', 'DOMAIN_LABEL_RE', 'DIRECT_CHECK_MAX_DOMAINS', 'normalize_direct_domain', 'normalize_direct_ip', 'normalize_direct_rule_value', 'format_direct_ip_rule', 'parse_user_direct_rule_groups', 'validate_direct_rule_groups_input', 'load_direct_rules_config', '_is_public_ip', '_probe_host_tcp_tls', '_probe_cn_ipv6_doh', 'check_direct_domain', 'check_direct_domains', 'direct_rules_api_payload', 'save_direct_rules_config', 'user_effective_direct_domains', 'user_effective_cn_ipv6_domains', 'user_effective_direct_ips', 'render_user_direct_rules_yaml', 'render_user_night_cn_rules_yaml', 'render_user_auto_pool_proxies_yaml']
+__all__ = ['DIRECT_RULES_META_KEY', 'DIRECT_IP_GROUP_ID', 'DIRECT_CN_IPV6_GROUP_ID', 'REMOTE_APPS_GROUP_ID', 'DIRECT_RULE_GROUP_IDS', 'DEFAULT_USER_DIRECT_RULE_GROUPS_JSON', 'DEFAULT_GLOBAL_DIRECT_RULES', 'DIRECT_RULE_PRESETS', 'CN_IPV6_PROBE_HOSTS', 'CN_IPV6_DOH_ECS', 'NEU_CAMPUS_BUILTIN_RULES', 'MULTI_PART_PUBLIC_SUFFIXES', 'DOMAIN_LABEL_RE', 'PROCESS_NAME_RE', 'DIRECT_CHECK_MAX_DOMAINS', 'normalize_direct_domain', 'normalize_direct_ip', 'normalize_process_name', 'normalize_direct_rule_value', 'normalize_direct_entry_mode', 'format_direct_ip_rule', 'parse_user_direct_rule_groups', 'validate_direct_rule_groups_input', 'load_direct_rules_config', '_is_public_ip', '_probe_host_tcp_tls', '_probe_cn_ipv6_doh', 'check_direct_domain', 'check_direct_domains', 'direct_rules_api_payload', 'save_direct_rules_config', 'user_effective_direct_domains', 'user_effective_process_rules', 'user_effective_cn_ipv6_domains', 'user_effective_direct_ips', 'render_user_direct_rules_yaml', 'render_user_night_cn_rules_yaml', 'render_user_auto_pool_proxies_yaml']
 
 _runtime.register_module('rules', sys.modules[__name__], __all__)

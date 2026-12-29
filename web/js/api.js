@@ -26,6 +26,7 @@ export const state = {
   settingsHydrated: false,
   settingsDirty: false,
   autoDisable: false,
+  ipv4LeakAlertMb: 10,
   qosEnabled: true,
   qosTotalMbps: 500,
   qosProfile: 'balanced',
@@ -34,8 +35,10 @@ export const state = {
   nightFreeEnabled: false,
   nightFreeStart: '00:00',
   nightFreeEnd: '05:00',
-  nightFreeEffectiveStart: '00:01',
-  nightFreeEffectiveEnd: '04:57',
+  nightFreeStartDelayMin: 2,
+  nightFreeEndLeadMin: 5,
+  nightFreeEffectiveStart: '00:02',
+  nightFreeEffectiveEnd: '04:55',
   nightFreeActiveNow: false,
   nightFreeDirty: false,
   wave: Array(60).fill(0),
@@ -54,7 +57,7 @@ export const state = {
     enabled_groups: ['custom'],
     disabled_domains: [],
     custom_entries: [],
-    all_groups: ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6']
+    all_groups: ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6', 'remote_apps']
   }
 };
 

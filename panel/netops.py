@@ -103,6 +103,9 @@ STACK_WINDOW_SECONDS = 60.0
 _last_family_counters: dict[int, dict[str, int]] = {}
 
 
+_last_family_ok: set[str] | None = None
+
+
 _stack_prev_counters: dict[int, dict[str, int]] = {}
 
 
@@ -712,12 +715,16 @@ def read_counters() -> tuple[dict[int, dict[str, int]], set[tuple[int, str]]]:
     totals: dict[int, dict[str, int]] = {}
     family_totals: dict[int, dict[str, int]] = {}
     seen: set[tuple[int, str]] = set()
+    ok_families: set[str] = set()
     pattern = re.compile(r"^\[[0-9]+:([0-9]+)\].*--comment\s+\"?SBU:([0-9]+):(up|down)\"?")
     for tool in ("iptables-save", "ip6tables-save"):
         if not rt.command_exists(tool):
             continue
         family = "v4" if tool == "iptables-save" else "v6"
         result = rt.run([tool, "-c", "-t", "filter"], check=False, capture=True)
+        if getattr(result, "returncode", 0) != 0:
+            continue
+        ok_families.add(family)
         for line in result.stdout.splitlines():
             match = pattern.search(line)
             if not match:
@@ -727,6 +734,7 @@ def read_counters() -> tuple[dict[int, dict[str, int]], set[tuple[int, str]]]:
             family_totals.setdefault(user_id, {"v4": 0, "v6": 0})[family] += count
             seen.add((user_id, direction))
     rt._last_family_counters = family_totals
+    rt._last_family_ok = ok_families
     return totals, seen
 
 
@@ -746,8 +754,10 @@ def update_access_stacks(
             dv4 = cur_v4 - prev["v4"] if cur_v4 >= prev["v4"] else cur_v4
             dv6 = cur_v6 - prev["v6"] if cur_v6 >= prev["v6"] else cur_v6
         else:
-            dv4 = cur_v4
-            dv6 = cur_v6
+            # First sample establishes baseline so historical boot counters do not
+            # masquerade as a live 60s IPv4/dual-stack burst after restart.
+            dv4 = 0
+            dv6 = 0
         rt._stack_prev_counters[uid] = {"v4": cur_v4, "v6": cur_v6}
         entries = [item for item in rt._stack_window.get(uid, []) if item[0] >= cutoff]
         if dv4 > 0 or dv6 > 0:
@@ -870,7 +880,7 @@ __all__ = [
     'COUNTER_IN', 'COUNTER_OUT', 'COUNTER_PREFIX', 'FIREWALL_ALLOW_CHAIN',
     'TC_MANGLE_CHAIN', 'TC_MARK_BASE', 'BT_BLOCK_ROUTE_CONF_NAME',
     'OUTBOUND_ROUTES_CONF_NAME', 'MANAGED_CONF_GLOBS', 'EXTRA_INBOUND_BUILDERS',
-    'STACK_WINDOW_SECONDS', '_last_family_counters', '_stack_prev_counters',
+    'STACK_WINDOW_SECONDS', '_last_family_counters', '_last_family_ok', '_stack_prev_counters',
     '_stack_window', '_last_access_stack', 'find_base_hy2_config',
     'find_base_tuic_config', 'render_inbounds', 'render_bt_block_route',
     'ensure_bt_block_route', 'lock_base_inbound', 'lock_base_hy2_inbound',

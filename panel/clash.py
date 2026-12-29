@@ -194,6 +194,52 @@ def subscription_base_url() -> str:
     raise ManagerError("无法从现有订阅文件确定订阅服务器地址。请先运行主脚本查看节点信息。")
 
 
+def subscription_provider_base_url(sub_mode: str = "campus") -> str:
+    """Return IPv6 base URL for campus internal provider polling (keeps normal IPv4-safe)."""
+    base_url = rt.subscription_base_url()
+    if sub_mode == "normal":
+        return base_url
+    parsed = urllib.parse.urlsplit(base_url)
+    host = (parsed.hostname or "").strip("[]")
+    if ":" in host:
+        return base_url
+    try:
+        ips = rt.available_server_ips()
+    except Exception:
+        ips = []
+    v6_candidates = [entry["ip"] for entry in ips if entry.get("family") == "ipv6"]
+    if not v6_candidates:
+        return base_url
+    port_suffix = f":{parsed.port}" if parsed.port else ""
+    scheme = parsed.scheme or "http"
+    return f"{scheme}://[{v6_candidates[0]}]{port_suffix}"
+
+
+LEGACY_HARDCODED_REMOTE_PROCESSES = (
+    "GameViewer.exe",
+    "GameViewerServer.exe",
+    "Moonlight.exe",
+    "Sunshine.exe",
+    "ToDesk.exe",
+)
+
+
+def apply_campus_dns(config: str) -> str:
+    """Set campus DNS to IPv6-first with IPv4 fallback for reliability."""
+    dns_line = "['2400:3200::1', '2402:4e00::', '223.5.5.5', '119.29.29.29']"
+    config = re.sub(
+        r"(?m)^([ \t]{2}default-nameserver:[ \t]*).*$",
+        lambda m: f"{m.group(1)}{dns_line}",
+        config,
+    )
+    config = re.sub(
+        r"(?m)^([ \t]{2}nameserver:[ \t]*).*$",
+        lambda m: f"{m.group(1)}{dns_line}",
+        config,
+    )
+    return config
+
+
 def yaml_quote(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
@@ -421,6 +467,32 @@ def apply_campus_mode(
             count=1,
         )
 
+    # Remove unused dual-stack provider from campus mode so IPv4 nodes cannot be selected by mistake.
+    config = re.sub(
+        r"(?m)^[ \t]{2}所有节点:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
+        "",
+        config,
+    )
+    # Strip legacy hardcoded remote-desktop PROCESS-NAME rules (now an opt-in admin group).
+    for proc_name in LEGACY_HARDCODED_REMOTE_PROCESSES:
+        config = re.sub(
+            rf"(?m)^[ \t]*-[ \t]*PROCESS-NAME,{re.escape(proc_name)},DIRECT[ \t]*\n?",
+            "",
+            config,
+        )
+    # Strictly isolate campus routing selectors to dynamic IPv6 pool (expands to dual-stack only during night-free).
+    config = re.sub(
+        r"(?m)(^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🚀 节点选择['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*?[ \t]{4}use:[ \t]*)\[[^\]]*所有节点[^\]]*\][ \t]*$",
+        r"\1['仅IPv6节点']",
+        config,
+    )
+    config = re.sub(
+        r"(?m)(^[ \t]{2}-[ \t]*name:[ \t]*['\"]?🆓 免流节点['\"]?[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*?)[ \t]{4}use:[ \t]*\[[^\]]*所有节点[^\]]*\][ \t]*\n?",
+        r"\1",
+        config,
+    )
+    config = apply_campus_dns(config)
+
     config = re.sub(
         r"(?m)^[ \t]{2}night-cn-direct:[ \t]*\n(?:[ \t]{4,}[^\n]*\n)*",
         "",
@@ -629,9 +701,12 @@ def apply_normal_mode(config: str) -> str:
 
 
 def inline_direct_rules(
-    config: str, domains: list[str], ip_cidrs: list[str] | None = None
+    config: str,
+    domains: list[str],
+    ip_cidrs: list[str] | None = None,
+    process_names: list[str] | None = None,
 ) -> str:
-    """Strip legacy remote direct-whitelist/custom-direct rules and inline DOMAIN-SUFFIX & IP-CIDR(6) direct rules."""
+    """Strip legacy remote direct-whitelist/custom-direct rules and inline DOMAIN-SUFFIX, IP-CIDR(6) & PROCESS-NAME direct rules."""
     config = re.sub(
         r"(?m)^[ \t]{2}(?:custom-direct|direct-whitelist):[ \t]*\n(?:[ \t]{4,}.*\n)*",
         "",
@@ -649,6 +724,10 @@ def inline_direct_rules(
     ]
     for cidr in (ip_cidrs or []):
         rule_line = rt.format_direct_ip_rule(cidr, with_target=True)
+        if rule_line not in config:
+            to_insert.append(f"  - {rule_line}")
+    for proc in (process_names or []):
+        rule_line = f"PROCESS-NAME,{proc},DIRECT"
         if rule_line not in config:
             to_insert.append(f"  - {rule_line}")
     if not to_insert:
@@ -1000,8 +1079,9 @@ def _render_user_clash_config(
     base_url: str,
     sub_mode: str,
 ) -> str:
-    provider_url = f"{base_url}/user/{row['token']}/proxies"
-    direct_rules_url = f"{base_url}/user/{row['token']}/direct-rules"
+    provider_base = rt.subscription_provider_base_url(sub_mode)
+    provider_url = f"{provider_base}/user/{row['token']}/proxies"
+    direct_rules_url = f"{provider_base}/user/{row['token']}/direct-rules"
     config = re.sub(
         r"(?m)^(\s*url:\s*)\S+/proxies(?:\?pool=auto)?\s*$",
         lambda match: f"{match.group(1)}{provider_url}",
@@ -1018,7 +1098,12 @@ def _render_user_clash_config(
         )
     direct_domains = rt.user_effective_direct_domains(conn, row, direct_rules_cfg)
     direct_ips = rt.user_effective_direct_ips(conn, row, direct_rules_cfg)
-    config = rt.inline_direct_rules(config, direct_domains, direct_ips)
+    process_names = (
+        []
+        if sub_mode == "normal"
+        else rt.user_effective_process_rules(conn, row, direct_rules_cfg)
+    )
+    config = rt.inline_direct_rules(config, direct_domains, direct_ips, process_names)
     cn_ipv6_domains = (
         []
         if sub_mode == "normal"
@@ -1086,7 +1171,7 @@ __all__ = [
     '_fmt_gb_1dp', '_fmt_compact_traffic', 'build_personal_status_items', 'add_personal_status_group',
     'subscription_usage', 'subscription_userinfo_header', 'subscription_content_disposition',
     'usage_status', 'base_proxy_lines', 'base_hy2_proxy_lines',
-    'subscription_base_url_state_path', 'subscription_base_url', 'yaml_quote', 'tuic_uuid',
+    'subscription_base_url_state_path', 'subscription_base_url', 'subscription_provider_base_url', 'LEGACY_HARDCODED_REMOTE_PROCESSES', 'apply_campus_dns', 'yaml_quote', 'tuic_uuid',
     'customize_proxy_line', '_synthesize_proxy_line_for_ip', 'user_proxy_lines',
     'usage_proxy_name', 'subscription_summary_proxy_name', 'add_usage_proxy_group',
     'apply_campus_mode', 'apply_normal_mode', 'inline_direct_rules', 'inline_cn_ipv6_rules',
