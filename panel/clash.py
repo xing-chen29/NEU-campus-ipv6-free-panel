@@ -39,7 +39,7 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _runtime
+from . import _runtime, telemetry
 from ._runtime import rt
 from .db import ManagerError, WebRequestError
 
@@ -169,18 +169,80 @@ def subscription_base_url_state_path() -> Path:
     return rt.USERS_DIR / "subscription-base-url"
 
 
+_BASE_URL_CACHE_LOCK = threading.Lock()
+_BASE_URL_CACHE: tuple[str, int, str] | None = None
+_SUB_YAML_CACHE_LOCK = threading.Lock()
+_SUB_YAML_CACHE: dict[tuple[str, str], tuple[int, int, bytes, str]] = {}
+
+
+def _write_if_changed(path: Path, content: str, mode: int = 0o600) -> bool:
+    raw = content.encode("utf-8")
+    try:
+        if path.is_file() and path.read_bytes() == raw:
+            return False
+    except OSError:
+        pass
+    rt.atomic_write(path, content, mode=mode)
+    return True
+
+
+def invalidate_subscription_cache() -> None:
+    with _SUB_YAML_CACHE_LOCK:
+        _SUB_YAML_CACHE.clear()
+
+
+def get_cached_subscription_yaml(token: str, resource: str) -> tuple[bytes, str] | None:
+    """Return cached (yaml_bytes, etag) if fresh for current config_version and file mtime."""
+    target = rt.USERS_DIR / token / resource
+    try:
+        mtime_ns = target.stat().st_mtime_ns
+    except OSError:
+        return None
+    ver = telemetry.state.config_version
+    key = (token, resource)
+    with _SUB_YAML_CACHE_LOCK:
+        cached = _SUB_YAML_CACHE.get(key)
+        if cached is not None and cached[0] == ver and cached[1] == mtime_ns:
+            return cached[2], cached[3]
+    try:
+        body = target.read_bytes()
+    except OSError:
+        return None
+    etag = f'"{hashlib.sha256(body).hexdigest()[:24]}"'
+    with _SUB_YAML_CACHE_LOCK:
+        if len(_SUB_YAML_CACHE) > 512:
+            _SUB_YAML_CACHE.clear()
+        _SUB_YAML_CACHE[key] = (ver, mtime_ns, body, etag)
+    return body, etag
+
+
 def subscription_base_url() -> str:
+    global _BASE_URL_CACHE
     state_path = rt.subscription_base_url_state_path()
     if state_path.exists():
+        try:
+            mtime_ns = state_path.stat().st_mtime_ns
+        except OSError:
+            mtime_ns = -1
+        path_key = str(state_path)
+        with _BASE_URL_CACHE_LOCK:
+            if (
+                _BASE_URL_CACHE is not None
+                and _BASE_URL_CACHE[0] == path_key
+                and _BASE_URL_CACHE[1] == mtime_ns
+            ):
+                return _BASE_URL_CACHE[2]
         value = state_path.read_text(encoding="utf-8", errors="strict").strip().rstrip("/")
         if re.fullmatch(r"https?://(?:\[[^]/\s]+\]|[A-Za-z0-9.-]+)(?::[0-9]{1,5})?", value):
+            with _BASE_URL_CACHE_LOCK:
+                _BASE_URL_CACHE = (path_key, mtime_ns, value)
             return value
         raise ManagerError(f"订阅服务器地址状态文件无效：{state_path}")
 
     # Compatibility with installations created before strict multi-user mode.
-    sources = [rt.WORK_DIR / "list", rt.SUBSCRIBE_DIR / "clash-campus-free", rt.SUBSCRIBE_DIR / "clash"]
+    sources = [rt.WORK_DIR / "list", rt.SUBSCRIBE_DIR / "base-template.yaml", rt.SUBSCRIBE_DIR / "clash-campus-free", rt.SUBSCRIBE_DIR / "clash"]
     patterns = [
-        re.compile(r"(https?://(?:\[[^]]+\]|[^/\s]+?)(?::\d+)?)/[^/\s]+/clash-campus-free"),
+        re.compile(r"(https?://(?:\[[^]]+\]|[^/\s]+?)(?::\d+)?)/[^/\s]+/(?:campus|normal|clash-campus-free)"),
         re.compile(r"url:\s*(https?://(?:\[[^]]+\]|[^/\s]+?)(?::\d+)?)/[^/\s]+/proxies"),
     ]
     for path in sources:
@@ -251,46 +313,50 @@ def tuic_uuid(row: sqlite3.Row) -> str:
 
 
 def customize_proxy_line(line: str, row: sqlite3.Row, name: str) -> str:
-    updated = re.sub(r'name:\s*"[^"]*"', f"name: {rt.yaml_quote(name)}", line, count=1)
+    quoted_name = rt.yaml_quote(name)
+    updated = re.sub(r'name:\s*"[^"]*"', lambda _m: f"name: {quoted_name}", line, count=1)
     if "type: tuic" in line:
         if not row["tuic_port"]:
             raise ManagerError(f"用户 {row['username']} 尚未分配 TUIC 端口。")
-        updated = re.sub(r"port:\s*[0-9]+", f"port: {row['tuic_port']}", updated, count=1)
-        updated = re.sub(r"uuid:\s*[^,}]+", f"uuid: {rt.yaml_quote(rt.tuic_uuid(row))}", updated, count=1)
+        quoted_uuid = rt.yaml_quote(rt.tuic_uuid(row))
+        updated = re.sub(r"(?<![\w-])port:\s*[0-9]+", lambda _m: f"port: {row['tuic_port']}", updated, count=1)
+        updated = re.sub(r"(?<![\w-])uuid:\s*[^,}]+", lambda _m: f"uuid: {quoted_uuid}", updated, count=1)
     else:
-        updated = re.sub(r"port:\s*[0-9]+", f"port: {row['port']}", updated, count=1)
+        updated = re.sub(r"(?<![\w-])port:\s*[0-9]+", lambda _m: f"port: {row['port']}", updated, count=1)
         if not row["is_admin"]:
             user_up = int(row["up_mbps"]) if "up_mbps" in row.keys() else 0
             user_down = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
             if user_up > 0:
                 updated, up_n = re.subn(
-                    r'up:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
-                    f'up: "{user_up} Mbps"',
+                    r'(?<![\w-])up:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                    lambda _m: f'up: "{user_up} Mbps"',
                     updated,
                     count=1,
                 )
                 if up_n == 0 and updated.rstrip().endswith("}"):
-                    updated = re.sub(r"\}\s*$", f', up: "{user_up} Mbps"}}', updated, count=1)
+                    updated = re.sub(r"\}\s*$", lambda _m: f', up: "{user_up} Mbps"}}', updated, count=1)
             if user_down > 0:
                 updated, down_n = re.subn(
-                    r'down:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
-                    f'down: "{user_down} Mbps"',
+                    r'(?<![\w-])down:\s*(?:"[^"]*"|\'[^\']*\'|[^,}]+)',
+                    lambda _m: f'down: "{user_down} Mbps"',
                     updated,
                     count=1,
                 )
                 if down_n == 0 and updated.rstrip().endswith("}"):
-                    updated = re.sub(r"\}\s*$", f', down: "{user_down} Mbps"}}', updated, count=1)
-    updated = re.sub(r"password:\s*[^,}]+", f"password: {rt.yaml_quote(row['password'])}", updated, count=1)
+                    updated = re.sub(r"\}\s*$", lambda _m: f', down: "{user_down} Mbps"}}', updated, count=1)
+    quoted_pw = rt.yaml_quote(row["password"])
+    updated = re.sub(r"(?<![\w-])password:\s*[^,}]+", lambda _m: f"password: {quoted_pw}", updated, count=1)
     updated = re.sub(r",?\s*ports:\s*[^,]+,\s*hop-interval:\s*[^,]+", "", updated, count=1)
-    updated = re.sub(r",\s*realm-opts:\s*\{.*\}(?=\})", "", updated, count=1)
+    updated = re.sub(r",\s*realm-opts:\s*\{[^{}]*\}(?=\s*\})", "", updated, count=1)
     return updated
 
 
 def _synthesize_proxy_line_for_ip(template_line: str, ip_str: str) -> str:
     """Clone a base proxy line for an assigned NIC IP that isn't listed in subscribe/proxies."""
+    yaml_ip = f'"{ip_str}"' if ":" in ip_str else ip_str
     updated = re.sub(
         r"(server:\s*)(?:\"[^\"]*\"|'[^']*'|[^,}\s]+)",
-        lambda m: f"{m.group(1)}{ip_str}",
+        lambda m: f"{m.group(1)}{yaml_ip}",
         template_line,
         count=1,
     )
@@ -298,10 +364,11 @@ def _synthesize_proxy_line_for_ip(template_line: str, ip_str: str) -> str:
     if name_match:
         old_name = name_match.group(1)
         if re.search(r"\[[^\]]+\]", old_name):
-            new_name = re.sub(r"\[[^\]]+\]", f"[{ip_str}]", old_name, count=1)
+            new_name = re.sub(r"\[[^\]]+\]", lambda _m: f"[{ip_str}]", old_name, count=1)
         else:
             new_name = f"{old_name} [{ip_str}]"
-        updated = re.sub(r'name:\s*"[^"]*"', f"name: {rt.yaml_quote(new_name)}", updated, count=1)
+        quoted_new_name = rt.yaml_quote(new_name)
+        updated = re.sub(r'name:\s*"[^"]*"', lambda _m: f"name: {quoted_new_name}", updated, count=1)
     return updated
 
 
@@ -718,18 +785,26 @@ def inline_direct_rules(
         "",
         config,
     )
-    to_insert = [
-        f"  - DOMAIN-SUFFIX,{dom},DIRECT"
-        for dom in domains
-        if f"DOMAIN-SUFFIX,{dom},DIRECT" not in config
-    ]
+    existing_rule_lines = {
+        re.sub(r"^[ \t]*-[ \t]*", "", line.strip())
+        for line in config.splitlines()
+        if line.lstrip().startswith("-")
+    }
+    to_insert = []
+    for dom in domains:
+        rule_line = f"DOMAIN-SUFFIX,{dom},DIRECT"
+        if rule_line not in existing_rule_lines:
+            existing_rule_lines.add(rule_line)
+            to_insert.append(f"  - {rule_line}")
     for cidr in (ip_cidrs or []):
         rule_line = rt.format_direct_ip_rule(cidr, with_target=True)
-        if rule_line not in config:
+        if rule_line not in existing_rule_lines:
+            existing_rule_lines.add(rule_line)
             to_insert.append(f"  - {rule_line}")
     for proc in (process_names or []):
         rule_line = f"PROCESS-NAME,{proc},DIRECT"
-        if rule_line not in config:
+        if rule_line not in existing_rule_lines:
+            existing_rule_lines.add(rule_line)
             to_insert.append(f"  - {rule_line}")
     if not to_insert:
         return config
@@ -772,8 +847,8 @@ def inline_cn_ipv6_rules(config: str, domains: list[str]) -> str:
         "    udp: true\n"
     )
     config, _ = re.subn(
-        r"(?m)^proxies:[ \t]*$",
-        f"proxies:\n{v6_proxy_block.rstrip()}",
+        r"(?m)^proxies:[ \t]*(?:\[\])?[ \t]*$",
+        lambda _m: f"proxies:\n{v6_proxy_block.rstrip()}",
         config,
         count=1,
     )
@@ -784,7 +859,7 @@ def inline_cn_ipv6_rules(config: str, domains: list[str]) -> str:
     )
     config, _ = re.subn(
         r"(?m)^proxy-groups:[ \t]*$",
-        f"proxy-groups:\n{v6_group_block.rstrip()}",
+        lambda _m: f"proxy-groups:\n{v6_group_block.rstrip()}",
         config,
         count=1,
     )
@@ -861,9 +936,9 @@ def _night_free_status_line(conn: sqlite3.Connection | None) -> str:
         try:
             nf = rt.night_free_status(conn)
             if nf.get("enabled"):
-                eff_start = nf.get("effective_start") or nf.get("start", rt.DEFAULT_NIGHT_FREE_START)
-                eff_end = nf.get("effective_end") or nf.get("end", rt.DEFAULT_NIGHT_FREE_END)
-                if nf.get("active"):
+                eff_start = nf.get("effective_start") or nf.get("start_time", rt.DEFAULT_NIGHT_FREE_START)
+                eff_end = nf.get("effective_end") or nf.get("end_time", rt.DEFAULT_NIGHT_FREE_END)
+                if nf.get("active_now"):
                     night_line = f"🌙 夜间直连: 生效中 ({eff_start}-{eff_end})"
                 else:
                     night_line = f"🌙 夜间直连: {eff_start}-{eff_end}"
@@ -1088,7 +1163,12 @@ def _render_user_clash_config(
         lambda match: f"{match.group(1)}{provider_url}",
         template,
     )
-    config = re.sub(r"(?m)^(\s*interval:)\s*3600\s*$", r"\1 300", config)
+    config = re.sub(
+        r"(?ms)(^proxy-providers:[ \t]*\n.*?)(?=^[A-Za-z0-9_-]+:[ \t]*(?:\n|$)|\Z)",
+        lambda m: re.sub(r"(?m)^(\s*interval:)\s*3600\s*$", r"\1 300", m.group(1)),
+        config,
+        count=1,
+    )
     if sub_mode == "normal":
         config = rt.apply_normal_mode(config)
     else:
@@ -1125,10 +1205,19 @@ def _render_user_clash_config(
     return config
 
 
+def _resolve_base_template_path() -> Path:
+    preferred = rt.SUBSCRIBE_DIR / "base-template.yaml"
+    if preferred.exists():
+        return preferred
+    # Smooth upgrade fallback for existing VPS instances that still have the old template name.
+    legacy = rt.SUBSCRIBE_DIR / "clash-campus-free"
+    if legacy.exists():
+        return legacy
+    raise ManagerError("未找到 base-template.yaml 订阅模板，请先启用订阅。")
+
+
 def render_subscriptions(conn: sqlite3.Connection) -> None:
-    template_path = rt.SUBSCRIBE_DIR / "clash-campus-free"
-    if not template_path.exists():
-        raise ManagerError("未找到 clash-campus-free 模板，请先启用订阅。")
+    template_path = _resolve_base_template_path()
     rt.ensure_tuic_ports(conn)
     template = template_path.read_text(encoding="utf-8")
     base_url = rt.subscription_base_url()
@@ -1154,16 +1243,17 @@ def render_subscriptions(conn: sqlite3.Connection) -> None:
             conn, row, everyone, monthly_quota, direct_rules_cfg, template, base_url, "normal"
         )
         sub_mode = row["sub_mode"] if "sub_mode" in row.keys() else "campus"
-        # Legacy /clash-campus-free is unified to bridge to campus rules.
-        legacy_cfg = campus_cfg
         proxy_lines = rt.user_proxy_lines(row, everyone)
         for node_hook in EXTERNAL_NODE_HOOKS:
             proxy_lines.extend(node_hook(conn, row, sub_mode))
         proxies = "proxies:\n" + "\n".join(proxy_lines) + "\n"
-        rt.atomic_write(user_dir / "campus", campus_cfg)
-        rt.atomic_write(user_dir / "normal", normal_cfg)
-        rt.atomic_write(user_dir / "clash-campus-free", legacy_cfg)
-        rt.atomic_write(user_dir / "proxies", proxies)
+        _write_if_changed(user_dir / "campus", campus_cfg)
+        _write_if_changed(user_dir / "normal", normal_cfg)
+        _write_if_changed(user_dir / "proxies", proxies)
+        old_legacy_file = user_dir / "clash-campus-free"
+        if old_legacy_file.exists():
+            old_legacy_file.unlink(missing_ok=True)
+    invalidate_subscription_cache()
 
 __all__ = [
     'EXTERNAL_NODE_HOOKS', 'EXTRA_PROXY_GROUP_HOOKS', 'PERSONAL_STATUS_GROUP_NAME',

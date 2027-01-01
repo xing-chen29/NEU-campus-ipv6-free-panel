@@ -854,12 +854,6 @@ def server_monthly_quota(conn: sqlite3.Connection) -> int:
         value = rt.DEFAULT_SERVER_MONTHLY_QUOTA
     if value <= 0 or value > 2 ** 63 - 1:
         value = rt.DEFAULT_SERVER_MONTHLY_QUOTA
-    conn.execute(
-        "INSERT INTO meta(key,value) VALUES (?,?) "
-        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-        (rt.SERVER_QUOTA_META_KEY, str(value)),
-    )
-    conn.commit()
     return value
 
 
@@ -1070,21 +1064,18 @@ def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
     server_cycle = rt.current_billing_cycle(conn)
     row = conn.execute("SELECT value FROM meta WHERE key=?", (rt.TRAFFIC_MONTH_META_KEY,)).fetchone()
     prev_server_cycle = row["value"] if row is not None else server_cycle
-    server_rolled_over = prev_server_cycle != server_cycle
-
-    # Flush pending firewall deltas before any rollover reset so tail traffic stays in
-    # the previous cycle rather than leaking into the newly reset cycle or being dropped.
-    if server_rolled_over:
-        rt.flush_counter_deltas(conn)
+    # Use forward comparison so a backward clock jump never wipes monthly totals.
+    server_rolled_over = prev_server_cycle < server_cycle
 
     stamp = rt.now_iso()
     today = rt.today_cn_str()
     today_date = dt.date.fromisoformat(today) if rt.DATE_RE.fullmatch(today) else rt.now_cn().date()
-    user_rolled_over = False
-    reenabled = False
-    db_changed = False
+    users = rt.all_users(conn)
 
-    for u in rt.all_users(conn):
+    # Pre-check whether ANY user (server-cycle or per-user expires_at cycle) will reset.
+    any_user_will_reset = False
+    planned_targets: list[tuple[sqlite3.Row, bool, str, str, str, bool]] = []
+    for u in users:
         is_admin = bool(u["is_admin"])
         expires_at = "" if is_admin else (u["expires_at"] or "")
         if expires_at:
@@ -1096,24 +1087,38 @@ def rollover_monthly_usage(conn: sqlite3.Connection) -> tuple[bool, bool]:
         prev_user_cycle = (
             (u["traffic_cycle_start"] if "traffic_cycle_start" in u.keys() else "") or ""
         )
-
         if not expires_at:
-            # Follow server billing cycle (also honors legacy tests mutating meta only).
             if not prev_user_cycle:
                 prev_user_cycle = prev_server_cycle
             should_reset = server_rolled_over or (prev_user_cycle < target_cycle)
+        elif not prev_user_cycle:
+            should_reset = False
         else:
-            if not prev_user_cycle:
-                # Legacy row without cycle marker: backfill without zeroing usage.
-                conn.execute(
-                    "UPDATE users SET traffic_cycle_start=?, updated_at=? WHERE id=?",
-                    (target_cycle, stamp, u["id"]),
-                )
-                db_changed = True
-                continue
             should_reset = rt.should_reset_user_cycle(
                 is_admin, expires_at, target_cycle, prev_user_cycle
             )
+        if should_reset:
+            any_user_will_reset = True
+        planned_targets.append((u, is_admin, expires_at, target_cycle, prev_user_cycle, should_reset))
+
+    # Flush pending firewall deltas before ANY rollover reset so tail traffic stays in
+    # the previous cycle rather than leaking into the newly reset cycle or being dropped.
+    if server_rolled_over or any_user_will_reset:
+        rt.flush_counter_deltas(conn)
+
+    user_rolled_over = False
+    reenabled = False
+    db_changed = False
+
+    for u, is_admin, expires_at, target_cycle, prev_user_cycle, should_reset in planned_targets:
+        if expires_at and not prev_user_cycle:
+            # Legacy row without cycle marker: backfill without zeroing usage.
+            conn.execute(
+                "UPDATE users SET traffic_cycle_start=?, updated_at=? WHERE id=?",
+                (target_cycle, stamp, u["id"]),
+            )
+            db_changed = True
+            continue
 
         if should_reset:
             conn.execute(

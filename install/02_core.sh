@@ -80,7 +80,7 @@ write_subscription_base_files() {
   done
   chmod 0600 "${work_dir}/subscribe/proxies"
 
-  cat > "${work_dir}/subscribe/clash-campus-free" <<EOF
+  cat > "${work_dir}/subscribe/base-template.yaml" <<EOF
 mixed-port: 7890
 allow-lan: true
 bind-address: '*'
@@ -152,7 +152,7 @@ rules:
   - IP-CIDR,224.0.0.0/4,DIRECT,no-resolve
   - MATCH,🆓 免流节点
 EOF
-  chmod 0600 "${work_dir}/subscribe/clash-campus-free"
+  chmod 0600 "${work_dir}/subscribe/base-template.yaml"
 }
 
 configure_nginx() {
@@ -169,6 +169,9 @@ http {
   server_tokens off;
   sendfile on;
   keepalive_timeout 65;
+  gzip on;
+  gzip_comp_level 5; gzip_min_length 256; gzip_vary on;
+  gzip_types text/plain text/css application/javascript application/json text/yaml application/xml image/svg+xml;
   upstream sb_user_web {
     server 127.0.0.1:${web_port};
     keepalive 16;
@@ -179,13 +182,11 @@ ${listen_v6}
     server_name _;
     client_max_body_size 64k;
     access_log off;
-    location ~ "^/user/[a-f0-9]{64}/(campus|normal|clash-campus-free|proxies|direct-rules)$" {
+    location ~ "^/user/[a-f0-9]{64}/(campus|normal|proxies|direct-rules)$" {
       proxy_pass http://sb_user_web;
       proxy_http_version 1.1;
       proxy_set_header Connection "";
-      proxy_connect_timeout 5s;
-      proxy_read_timeout 30s;
-      proxy_send_timeout 30s;
+      proxy_connect_timeout 5s; proxy_read_timeout 30s; proxy_send_timeout 30s;
       proxy_next_upstream error timeout http_502 http_503;
       proxy_next_upstream_tries 2;
       proxy_set_header Host \$host;
@@ -194,13 +195,19 @@ ${listen_v6}
       proxy_set_header X-Forwarded-Proto \$scheme;
       proxy_redirect off;
     }
+    location ^~ /admin/static/ {
+      alias ${work_dir}/web/;
+      autoindex off;
+      expires 1h;
+      add_header Cache-Control "public, max-age=3600";
+      add_header X-Content-Type-Options "nosniff";
+      add_header Referrer-Policy "no-referrer";
+    }
     location ~ "^/admin(?:/(?:login/[a-f0-9]{64}|static/[A-Za-z0-9_./-]+|api(?:/.*)?))?/?$" {
       proxy_pass http://sb_user_web;
       proxy_http_version 1.1;
       proxy_set_header Connection "";
-      proxy_connect_timeout 10s;
-      proxy_read_timeout 180s;
-      proxy_send_timeout 180s;
+      proxy_connect_timeout 10s; proxy_read_timeout 180s; proxy_send_timeout 180s;
       proxy_next_upstream error timeout http_502 http_503;
       proxy_next_upstream_tries 2;
       proxy_set_header Host \$host;

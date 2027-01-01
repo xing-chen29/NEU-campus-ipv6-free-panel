@@ -129,13 +129,28 @@ export function parseYmdUtc(str) {
   return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
 }
 
-export function toast(msg, isError = false) {
+export function toast(msg, isError = false, action = null) {
   const el = $('#toast');
   if (!el) return;
-  el.textContent = msg;
+  el.textContent = '';
+  const span = document.createElement('span');
+  span.textContent = msg;
+  el.appendChild(span);
+  if (action && action.label && typeof action.onClick === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', () => {
+      el.className = 'toast';
+      clearTimeout(toastTimer);
+      action.onClick();
+    });
+    el.appendChild(btn);
+  }
   el.className = `toast show${isError ? ' error' : ''}`;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { el.className = 'toast'; }, 2800);
+  toastTimer = setTimeout(() => { el.className = 'toast'; }, action ? 5200 : 2800);
 }
 
 export function setError(msg = '') {
@@ -215,7 +230,9 @@ export async function request(path, options = {}) {
   });
   let data = {};
   try { data = await resp.json(); } catch (_) {}
-  if (!resp.ok) throw new Error(data.error || `请求失败（${resp.status}）`);
+  const err = new Error(data.error || `请求失败（${resp.status}）`);
+  err.status = resp.status;
+  if (!resp.ok) throw err;
   return data;
 }
 
@@ -229,7 +246,7 @@ export async function smoothCloseDialog(dlg) {
   if (dlg.open) dlg.close();
 }
 
-export function showAsyncOverlay(container) {
+export function showAsyncOverlay(container, title = '处理中…', sub = '') {
   if (!container) return null;
   const old = container.querySelector(':scope > .async-overlay');
   if (old) old.remove();
@@ -237,7 +254,9 @@ export function showAsyncOverlay(container) {
   el.className = 'async-overlay';
   el.setAttribute('aria-live', 'polite');
   el.setAttribute('aria-busy', 'true');
-  el.innerHTML = '<div class="async-spinner" aria-label="处理中"></div>';
+  el.innerHTML = `<div class="async-spinner" aria-label="${escapeHtml(title)}"></div>`
+    + (title ? `<div class="async-title">${escapeHtml(title)}</div>` : '')
+    + (sub ? `<div class="async-sub">${escapeHtml(sub)}</div>` : '');
   if (container.scrollHeight > container.clientHeight) {
     el.style.top = `${container.scrollTop}px`;
     el.style.height = `${container.clientHeight}px`;
@@ -250,10 +269,12 @@ export function showAsyncOverlay(container) {
   return el;
 }
 
-export function markOverlaySuccess(overlayEl) {
+export function markOverlaySuccess(overlayEl, title = '已完成', sub = '') {
   if (!overlayEl) return;
   overlayEl.setAttribute('aria-busy', 'false');
-  overlayEl.innerHTML = '<div class="async-check" aria-label="已完成"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>';
+  overlayEl.innerHTML = '<div class="async-check" aria-label="已完成"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg></div>'
+    + (title ? `<div class="async-title">${escapeHtml(title)}</div>` : '')
+    + (sub ? `<div class="async-sub">${escapeHtml(sub)}</div>` : '');
 }
 
 export function removeAsyncOverlay(overlayEl, container, shake = false) {

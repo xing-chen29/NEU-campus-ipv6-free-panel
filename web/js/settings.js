@@ -1,5 +1,20 @@
 import { $, $$, QOS_PROFILES, formatBytes, getTodayCn, mutate, request, state, toast } from './api.js';
-import { daysInMonth, fmtYmd, parseYmdParts } from './datepicker.js';
+import { parseYmdParts } from './datepicker.js';
+import { iconSvg } from './icons.js';
+import { daysInMonth, fmtYmd } from './utils.js';
+
+let settingsEditSeq = 0;
+let qosEditSeq = 0;
+let nightEditSeq = 0;
+
+function syncDirtyDots() {
+  const sf = $('#settings-form');
+  const qf = $('#qos-form');
+  const nf = $('#night-free-form');
+  if (sf) sf.classList.toggle('is-dirty', Boolean(state.settingsDirty));
+  if (qf) qf.classList.toggle('is-dirty', Boolean(state.qosDirty));
+  if (nf) nf.classList.toggle('is-dirty', Boolean(state.nightFreeDirty));
+}
 
 function syncAutoDisableSwitch() {
   const sw = $('#set-auto-disable');
@@ -103,7 +118,7 @@ function syncNightFreeVisuals() {
       badge.textContent = '已关闭';
     } else if (state.nightFreeActiveNow && !state.nightFreeDirty) {
       badge.className = 'badge good';
-      badge.textContent = `🌙 生效中（${effStart}–${effEnd}）`;
+      badge.innerHTML = `${iconSvg('moon', 12)}<span>生效中（${effStart}–${effEnd}）</span>`;
     } else {
       badge.className = 'badge warn';
       badge.textContent = `待命中（${effStart}–${effEnd}生效）`;
@@ -196,6 +211,7 @@ export function hydrateSettings(data) {
     }
   }
   syncNightFreeVisuals();
+  syncDirtyDots();
 }
 
 /* Server Health (5s independent polling via GET api/system) */
@@ -313,10 +329,12 @@ export function initSettings() {
   $('#set-auto-disable').addEventListener('click', () => {
     state.autoDisable = !state.autoDisable;
     state.settingsDirty = true;
+    settingsEditSeq += 1;
     syncAutoDisableSwitch();
+    syncDirtyDots();
   });
-  $('#set-quota-tb').addEventListener('input', () => { state.settingsDirty = true; });
-  $('#set-reset-day').addEventListener('input', () => { state.settingsDirty = true; });
+  $('#set-quota-tb').addEventListener('input', () => { state.settingsDirty = true; settingsEditSeq += 1; syncDirtyDots(); });
+  $('#set-reset-day').addEventListener('input', () => { state.settingsDirty = true; settingsEditSeq += 1; syncDirtyDots(); });
 
   $('#settings-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -337,6 +355,7 @@ export function initSettings() {
       toast('白天IPv4告警阈值必须为0–102400之间的整数（MB）', true);
       return;
     }
+    const submitSeq = settingsEditSeq;
     const res = await mutate(
       '/server-quota',
       'PATCH',
@@ -351,20 +370,27 @@ export function initSettings() {
         btn: $('#settings-submit')
       }
     );
-    if (res) state.settingsDirty = false;
+    if (res && submitSeq === settingsEditSeq) {
+      state.settingsDirty = false;
+      syncDirtyDots();
+    }
   });
 
   $('#set-qos-enabled').addEventListener('click', () => {
     state.qosEnabled = !state.qosEnabled;
     state.qosDirty = true;
+    qosEditSeq += 1;
     syncQosSwitch();
+    syncDirtyDots();
   });
-  $('#set-qos-mbps').addEventListener('input', () => { state.qosDirty = true; });
+  $('#set-qos-mbps').addEventListener('input', () => { state.qosDirty = true; qosEditSeq += 1; syncDirtyDots(); });
   $('#qos-presets').addEventListener('click', e => {
     const btn = e.target.closest('button[data-qos-mbps]');
     if (!btn) return;
     $('#set-qos-mbps').value = btn.dataset.qosMbps;
     state.qosDirty = true;
+    qosEditSeq += 1;
+    syncDirtyDots();
   });
   $('#qos-profiles').addEventListener('click', e => {
     const btn = e.target.closest('button[data-qos-profile]');
@@ -378,8 +404,10 @@ export function initSettings() {
       standard: QOS_PROFILES[prof].standard
     };
     state.qosDirty = true;
+    qosEditSeq += 1;
     syncQosProfileButtons();
     syncQosVisuals();
+    syncDirtyDots();
   });
   $('#qos-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -389,6 +417,7 @@ export function initSettings() {
       toast('服务器出站总带宽基准必须为10–10000之间的整数（Mbps）', true);
       return;
     }
+    const submitSeq = qosEditSeq;
     const res = await mutate(
       '/server-quota',
       'PATCH',
@@ -402,37 +431,50 @@ export function initSettings() {
         btn: $('#qos-submit')
       }
     );
-    if (res) state.qosDirty = false;
+    if (res && submitSeq === qosEditSeq) {
+      state.qosDirty = false;
+      syncDirtyDots();
+    }
   });
 
   $('#set-night-enabled').addEventListener('click', () => {
     state.nightFreeEnabled = !state.nightFreeEnabled;
     state.nightFreeDirty = true;
+    nightEditSeq += 1;
     syncNightFreeSwitch();
     syncNightFreeVisuals();
+    syncDirtyDots();
   });
   $('#set-night-start').addEventListener('input', () => {
     state.nightFreeDirty = true;
+    nightEditSeq += 1;
     syncNightFreeVisuals();
+    syncDirtyDots();
   });
   if ($('#set-leak-alert-mb')) {
-    $('#set-leak-alert-mb').addEventListener('input', () => { state.settingsDirty = true; });
+    $('#set-leak-alert-mb').addEventListener('input', () => { state.settingsDirty = true; settingsEditSeq += 1; syncDirtyDots(); });
   }
   if ($('#set-night-delay')) {
     $('#set-night-delay').addEventListener('input', () => {
       state.nightFreeDirty = true;
+      nightEditSeq += 1;
       syncNightFreeVisuals();
+      syncDirtyDots();
     });
   }
   if ($('#set-night-lead')) {
     $('#set-night-lead').addEventListener('input', () => {
       state.nightFreeDirty = true;
+      nightEditSeq += 1;
       syncNightFreeVisuals();
+      syncDirtyDots();
     });
   }
   $('#set-night-end').addEventListener('input', () => {
     state.nightFreeDirty = true;
+    nightEditSeq += 1;
     syncNightFreeVisuals();
+    syncDirtyDots();
   });
   $('#night-presets').addEventListener('click', e => {
     const btn = e.target.closest('button[data-night-start]');
@@ -440,7 +482,9 @@ export function initSettings() {
     $('#set-night-start').value = btn.dataset.nightStart;
     $('#set-night-end').value = btn.dataset.nightEnd;
     state.nightFreeDirty = true;
+    nightEditSeq += 1;
     syncNightFreeVisuals();
+    syncDirtyDots();
   });
   $('#night-free-form').addEventListener('submit', async e => {
     e.preventDefault();
@@ -465,6 +509,7 @@ export function initSettings() {
     }
     $('#set-night-start').value = s;
     $('#set-night-end').value = endVal;
+    const submitSeq = nightEditSeq;
     const res = await mutate(
       '/server-quota',
       'PATCH',
@@ -482,8 +527,10 @@ export function initSettings() {
         btn: $('#night-submit')
       }
     );
-    if (res) {
+    if (res && submitSeq === nightEditSeq) {
       state.nightFreeDirty = false;
+      syncDirtyDots();
+      syncNightFreeVisuals();
     }
   });
 }

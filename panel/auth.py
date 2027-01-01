@@ -58,8 +58,11 @@ def user_links(row: sqlite3.Row) -> dict[str, str]:
     return {
         "campus": f"{base}/campus",
         "normal": f"{base}/normal",
-        "legacy": f"{base}/clash-campus-free",
     }
+
+
+def _hash_secret(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 ADMIN_LOGIN_TTL_SECONDS = 300
@@ -81,7 +84,7 @@ def create_admin_login_token(conn: sqlite3.Connection, ttl_seconds: int = ADMIN_
     token = secrets.token_hex(32)
     conn.execute(
         "INSERT INTO admin_login_tokens(token, expires_at, created_at) VALUES (?, ?, ?)",
-        (token, now_ts + ttl_seconds, rt.now_iso()),
+        (_hash_secret(token), now_ts + ttl_seconds, rt.now_iso()),
     )
     conn.commit()
     return token
@@ -91,20 +94,21 @@ def consume_admin_login_token(conn: sqlite3.Connection, token: str) -> str | Non
     if not rt.TOKEN_RE.fullmatch(token):
         return None
     now_ts = int(time.time())
+    token_hash = _hash_secret(token)
     conn.execute("DELETE FROM admin_login_tokens WHERE expires_at <= ?", (now_ts,))
     conn.execute("DELETE FROM admin_sessions WHERE expires_at <= ?", (now_ts,))
     row = conn.execute(
-        "SELECT token FROM admin_login_tokens WHERE token=? AND expires_at > ?",
-        (token, now_ts),
+        "SELECT token FROM admin_login_tokens WHERE (token=? OR token=?) AND expires_at > ?",
+        (token_hash, token, now_ts),
     ).fetchone()
     if row is None:
         conn.commit()
         return None
-    conn.execute("DELETE FROM admin_login_tokens WHERE token=?", (token,))
+    conn.execute("DELETE FROM admin_login_tokens WHERE token=? OR token=?", (token_hash, token))
     session_id = secrets.token_hex(32)
     conn.execute(
         "INSERT INTO admin_sessions(session_id, expires_at, created_at) VALUES (?, ?, ?)",
-        (session_id, now_ts + rt.ADMIN_SESSION_TTL_SECONDS, rt.now_iso()),
+        (_hash_secret(session_id), now_ts + rt.ADMIN_SESSION_TTL_SECONDS, rt.now_iso()),
     )
     conn.commit()
     return session_id
@@ -114,16 +118,39 @@ def is_valid_admin_session(conn: sqlite3.Connection, session_id: str) -> bool:
     if not session_id or not rt.TOKEN_RE.fullmatch(session_id):
         return False
     now_ts = int(time.time())
+    session_hash = _hash_secret(session_id)
     row = conn.execute(
+        "SELECT 1 FROM admin_sessions WHERE session_id=? AND expires_at > ?",
+        (session_hash, now_ts),
+    ).fetchone()
+    if row is not None:
+        return True
+    # One-time seamless compatibility for pre-upgrade plaintext sessions.
+    legacy = conn.execute(
         "SELECT 1 FROM admin_sessions WHERE session_id=? AND expires_at > ?",
         (session_id, now_ts),
     ).fetchone()
-    return row is not None
+    if legacy is not None:
+        try:
+            conn.execute(
+                "UPDATE admin_sessions SET session_id=? WHERE session_id=?",
+                (session_hash, session_id),
+            )
+            conn.commit()
+        except sqlite3.OperationalError:
+            # Read-only connection cannot migrate in place; still honor until next write.
+            pass
+        return True
+    return False
 
 
 def revoke_admin_session(conn: sqlite3.Connection, session_id: str) -> None:
     if session_id and rt.TOKEN_RE.fullmatch(session_id):
-        conn.execute("DELETE FROM admin_sessions WHERE session_id=?", (session_id,))
+        session_hash = _hash_secret(session_id)
+        conn.execute(
+            "DELETE FROM admin_sessions WHERE session_id=? OR session_id=?",
+            (session_hash, session_id),
+        )
         conn.commit()
 
 

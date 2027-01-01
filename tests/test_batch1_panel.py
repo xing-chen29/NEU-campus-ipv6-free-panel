@@ -224,7 +224,7 @@ class TestBatch1Features(unittest.TestCase):
             )
             clash.render_subscriptions(conn)
 
-            alice_cfg = (db.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            alice_cfg = (db.USERS_DIR / alice["token"] / "campus").read_text(encoding="utf-8")
             bob_cfg = (db.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
             # Status/traffic placeholder groups are no longer injected into rendered YAML.

@@ -35,6 +35,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -138,13 +139,39 @@ def command_exists(name: str) -> bool:
     return shutil.which(name) is not None
 
 
-def connect() -> sqlite3.Connection:
+_INIT_LOCK = threading.Lock()
+_INITIALIZED_DBS: set[tuple[str, int, int, int, int]] = set()
+
+
+def _db_init_key(path: Path) -> tuple[str, int, int, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    if st.st_size <= 0:
+        return None
+    return (str(path.resolve()), int(st.st_ino), int(st.st_dev), int(st.st_ctime_ns), 1)
+
+
+def connect(*, fast: bool = False) -> sqlite3.Connection:
+    if fast:
+        existing_key = _db_init_key(rt.DB_PATH)
+        if existing_key is not None:
+            with _INIT_LOCK:
+                if existing_key in _INITIALIZED_DBS:
+                    conn = sqlite3.connect(rt.DB_PATH, timeout=30)
+                    conn.row_factory = sqlite3.Row
+                    conn.execute("PRAGMA foreign_keys=ON")
+                    conn.execute("PRAGMA busy_timeout=30000")
+                    return conn
     rt.WORK_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(rt.WORK_DIR, 0o755)
     conn = sqlite3.connect(rt.DB_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -313,6 +340,18 @@ def connect() -> sqlite3.Connection:
         "ON users(tuic_port) WHERE tuic_port > 0"
     )
     conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_daily_usage_user_day "
+        "ON daily_usage(user_id, day)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_admin_login_expires "
+        "ON admin_login_tokens(expires_at)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_admin_sessions_expires "
+        "ON admin_sessions(expires_at)"
+    )
+    conn.execute(
         "INSERT OR IGNORE INTO meta(key,value) VALUES (?,?)",
         (rt.SERVER_QUOTA_META_KEY, str(rt.DEFAULT_SERVER_MONTHLY_QUOTA)),
     )
@@ -426,6 +465,10 @@ def connect() -> sqlite3.Connection:
         os.chmod(rt.DB_PATH, 0o600)
     except FileNotFoundError:
         pass
+    new_key = _db_init_key(rt.DB_PATH)
+    if new_key is not None:
+        with _INIT_LOCK:
+            _INITIALIZED_DBS.add(new_key)
     return conn
 
 
@@ -438,15 +481,19 @@ def connect_readonly() -> sqlite3.Connection:
     return conn
 
 
+_LOCAL_PROCESS_LOCK = threading.RLock()
+
+
 @contextlib.contextmanager
 def process_lock():
-    rt.WORK_DIR.mkdir(parents=True, exist_ok=True)
-    lock_path = rt.WORK_DIR / "sb-user.lock"
-    with lock_path.open("a+", encoding="utf-8") as lock_file:
-        os.chmod(lock_path, 0o600)
-        if fcntl is not None:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        yield
+    with _LOCAL_PROCESS_LOCK:
+        rt.WORK_DIR.mkdir(parents=True, exist_ok=True)
+        lock_path = rt.WORK_DIR / "sb-user.lock"
+        with lock_path.open("a+", encoding="utf-8") as lock_file:
+            os.chmod(lock_path, 0o600)
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            yield
 
 
 def active_users(conn: sqlite3.Connection) -> list[sqlite3.Row]:
@@ -459,10 +506,27 @@ def all_users(conn: sqlite3.Connection) -> list[sqlite3.Row]:
 
 def atomic_write(path: Path, content: str, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(content, encoding="utf-8")
-    os.chmod(temp, mode)
-    os.replace(temp, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    temp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
+            handle.write(content)
+            handle.flush()
+            try:
+                os.fsync(handle.fileno())
+            except OSError:
+                pass
+        if not hasattr(os, "fchmod"):
+            os.chmod(temp, mode)
+        os.replace(temp, path)
+    except Exception:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def get_user(conn: sqlite3.Connection, username: str) -> sqlite3.Row:

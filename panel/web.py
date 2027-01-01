@@ -39,22 +39,27 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _runtime
+from . import _runtime, clash, services, telemetry
 from ._runtime import rt
+
+clash_mod_get_cached = clash.get_cached_subscription_yaml
 from .db import ManagerError, WebRequestError
 from .db import WEB_HOST, WEB_PORT
 
 class SbUserWebServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 128
 
 
 class AdminWebHandler(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     server_version = "sb-user-admin"
     sys_version = ""
+    timeout = 30
     max_body_bytes = 65536
     sub_route_re = re.compile(
-        r"^/user/([a-f0-9]{64})/(campus|normal|clash-campus-free|proxies|direct-rules)$"
+        r"^/user/([a-f0-9]{64})/(campus|normal|proxies|direct-rules)$"
     )
     admin_login_re = re.compile(
         r"^/admin/login/([a-f0-9]{64})/?$"
@@ -78,9 +83,10 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         # URL paths contain administrator credentials. Never copy them to logs.
         return
 
-    def _security_headers(self) -> None:
-        self.send_header("Cache-Control", "no-store, max-age=0")
-        self.send_header("Pragma", "no-cache")
+    def _security_headers(self, *, skip_cache_control: bool = False) -> None:
+        if not skip_cache_control:
+            self.send_header("Cache-Control", "no-store, max-age=0")
+            self.send_header("Pragma", "no-cache")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -99,9 +105,10 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         headers: dict[str, str] | None = None,
     ) -> None:
         self.send_response(status)
-        self._security_headers()
+        hdrs = dict(headers or {})
+        self._security_headers(skip_cache_control="Cache-Control" in hdrs)
         self.send_header("Content-Type", content_type)
-        for name, value in (headers or {}).items():
+        for name, value in hdrs.items():
             self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -111,17 +118,36 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 return
 
+    @staticmethod
+    def _etag_matches(inm_header: str, etag: str) -> bool:
+        if not inm_header:
+            return False
+        target = etag.strip()
+        if target.startswith("W/"):
+            target = target[2:].strip()
+        for part in inm_header.split(","):
+            cand = part.strip()
+            if cand == "*":
+                return True
+            if cand.startswith("W/"):
+                cand = cand[2:].strip()
+            if cand == target:
+                return True
+        return False
+
     def _send_yaml_with_etag(
         self,
         body: bytes,
         extra_headers: dict[str, str] | None = None,
+        *,
+        precomputed_etag: str | None = None,
     ) -> None:
-        etag = f'"{hashlib.sha256(body).hexdigest()[:24]}"'
+        etag = precomputed_etag or f'"{hashlib.sha256(body).hexdigest()[:24]}"'
         headers = {"ETag": etag}
         if extra_headers:
             headers.update(extra_headers)
         inm = (self.headers.get("If-None-Match") or "").strip()
-        if inm and (inm == etag or inm == "*"):
+        if self._etag_matches(inm, etag):
             self._send_bytes(304, b"", "text/yaml; charset=utf-8", headers)
             return
         self._send_bytes(200, body, "text/yaml; charset=utf-8", headers)
@@ -181,19 +207,27 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         page_html = (
             "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<meta name='color-scheme' content='light dark'>"
             "<title>需要管理员授权</title><style>"
-            "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#F6F6F3;color:#18181B;"
-            "font-family:Inter,'PingFang SC','Microsoft YaHei',system-ui,sans-serif;padding:20px;}"
-            ".card{max-width:460px;width:100%;background:#fff;border:1px solid #E4E4E0;border-radius:16px;"
-            "padding:28px;box-shadow:0 8px 24px rgba(24,24,27,.06);}"
-            "h1{margin:0 0 10px;font-size:20px;}p{margin:0 0 14px;color:#52525B;font-size:14px;line-height:1.6;}"
-            "code{display:block;padding:10px 12px;border-radius:10px;background:#F4F4F0;color:#0F766E;"
+            "body{margin:0;min-height:100vh;display:grid;place-items:center;background:#f5f5f7;color:#1d1d1f;"
+            "font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','PingFang SC','Microsoft YaHei',system-ui,sans-serif;padding:24px;box-sizing:border-box;}"
+            ".card{max-width:440px;width:100%;background:#fff;border:1px solid rgba(0,0,0,.065);border-radius:20px;"
+            "padding:28px;box-shadow:0 4px 10px rgba(0,0,0,.045),0 14px 36px rgba(0,0,0,.065);box-sizing:border-box;}"
+            "h1{margin:0 0 10px;font-size:20px;letter-spacing:-.02em;}"
+            "p{margin:0 0 14px;color:#5a5a63;font-size:14px;line-height:1.65;}"
+            "code{padding:1px 6px;border-radius:6px;background:#f0f0f4;color:#0c6b63;"
             "font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;}"
+            "pre{margin:0;padding:11px 14px;border-radius:12px;background:#f0f0f4;color:#0c6b63;"
+            "font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;overflow-x:auto;}"
+            "@media (prefers-color-scheme:dark){"
+            "body{background:#111113;color:#f5f5f7;}"
+            ".card{background:#1c1c1f;border-color:rgba(255,255,255,.075);box-shadow:0 18px 42px rgba(0,0,0,.38);}"
+            "p{color:#a6a6b0;}code,pre{background:#26262a;color:#2dd4bf;}}"
             "</style></head><body><div class='card'>"
             "<h1>管理控制台未登录</h1>"
             f"<p>{html.escape(message)}</p>"
-            "<p>请在 VPS 终端执行以下命令获取一次性登录链接（点击后本浏览器将保持 30 天免密访问 <code>/admin</code>）：</p>"
-            "<code>sb-user login-url</code>"
+            "<p>请在VPS终端执行以下命令获取一次性登录链接（打开后本浏览器保持30天免密访问<code>/admin</code>）：</p>"
+            "<pre>sb-user login-url</pre>"
             "</div></body></html>"
         ).encode("utf-8")
         self._send_bytes(403, page_html, "text/html; charset=utf-8")
@@ -230,18 +264,13 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     @contextlib.contextmanager
     def _admin_connection(self):
         with rt.process_lock():
-            with contextlib.closing(rt.connect()) as conn:
+            with contextlib.closing(rt.connect(fast=True)) as conn:
                 yield conn, self._authorize_admin(conn)
 
     @contextlib.contextmanager
     def _admin_readonly_connection(self):
         with contextlib.closing(rt.connect_readonly()) as conn:
             yield conn, self._authorize_admin(conn)
-
-    @staticmethod
-    def _quiet_call(function, conn: sqlite3.Connection, args: argparse.Namespace, *extra: object) -> None:
-        with contextlib.redirect_stdout(io.StringIO()):
-            function(conn, args, *extra)
 
     @staticmethod
     def _web_user(conn: sqlite3.Connection, username: str) -> sqlite3.Row:
@@ -254,64 +283,55 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         token, resource = self._route()
+        is_read = self.command in ("GET", "HEAD")
         query_params = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
         if (
-            self.command == "GET"
+            is_read
             and resource == "proxies"
             and (query_params.get("pool") or [""])[0] == "auto"
         ):
             with contextlib.closing(rt.connect_readonly()) as conn:
                 row = self._authenticate_subscription(conn, token)
+                if "campus" not in rt.user_allowed_modes(row):
+                    raise WebRequestError(403, "该账号未启用「校园免流」模式。")
                 yaml_body = rt.render_user_auto_pool_proxies_yaml(conn, row).encode("utf-8")
             self._send_yaml_with_etag(yaml_body)
             return
 
-        if self.command == "GET" and resource in {"campus", "normal", "clash-campus-free", "proxies"}:
-            with rt.process_lock():
-                with contextlib.closing(rt.connect()) as conn:
-                    row = self._authenticate_subscription(conn, token)
-                    if resource in {"campus", "normal", "clash-campus-free"}:
-                        allowed = rt.user_allowed_modes(row)
-                        required_mode = "campus" if resource in {"campus", "clash-campus-free"} else "normal"
-                        if required_mode not in allowed:
-                            if resource == "clash-campus-free":
-                                raise WebRequestError(
-                                    403,
-                                    "旧版免流链接需启用「校园免流」后生效；该账号当前未启用校园免流，请改用 /normal 链接。",
-                                )
-                            mode_label = "校园免流" if required_mode == "campus" else "科学上网"
-                            raise WebRequestError(403, f"该账号未启用「{mode_label}」链接，请在控制台勾选启用。")
-                    rt.collect_usage(conn, render=True, enforce_policy=False)
-                    row = conn.execute("SELECT * FROM users WHERE id=?", (row["id"],)).fetchone()
-                    everyone = rt.all_users(conn)
-                    monthly_quota = rt.server_monthly_quota(conn)
-                    target = rt.USERS_DIR / token / resource
-                    if not target.is_file():
-                        raise WebRequestError(404, "订阅文件不存在，请运行 sb-user render。")
-                    headers = {
-                        "Subscription-Userinfo": rt.subscription_userinfo_header(
-                            row, everyone, monthly_quota, server_usage=rt.server_cycle_usage(conn)
-                        ),
-                        "Profile-Update-Interval": "1",
-                    }
-                    if resource in {"campus", "normal", "clash-campus-free"}:
-                        mode_override = "campus" if resource in {"campus", "clash-campus-free"} else "normal"
-                        headers["Content-Disposition"] = rt.subscription_content_disposition(
-                            row, sub_mode_override=mode_override
-                        )
-                    self._send_bytes(
-                        200,
-                        target.read_bytes(),
-                        "text/yaml; charset=utf-8",
-                        headers,
+        if is_read and resource in {"campus", "normal", "proxies"}:
+            with contextlib.closing(rt.connect_readonly()) as conn:
+                row = self._authenticate_subscription(conn, token)
+                if resource in {"campus", "normal"}:
+                    allowed = rt.user_allowed_modes(row)
+                    if resource not in allowed:
+                        mode_label = "校园免流" if resource == "campus" else "科学上网"
+                        raise WebRequestError(403, f"该账号未启用「{mode_label}」链接，请在控制台勾选启用。")
+                everyone = rt.all_users(conn)
+                monthly_quota = rt.server_monthly_quota(conn)
+                headers = {
+                    "Subscription-Userinfo": rt.subscription_userinfo_header(
+                        row, everyone, monthly_quota, server_usage=rt.server_cycle_usage(conn)
+                    ),
+                    "Profile-Update-Interval": "1",
+                }
+                if resource in {"campus", "normal"}:
+                    headers["Content-Disposition"] = rt.subscription_content_disposition(
+                        row, sub_mode_override=resource
                     )
+            cached = clash_mod_get_cached(token, resource)
+            if cached is None:
+                raise WebRequestError(404, "订阅文件不存在，请运行 sb-user render。")
+            body_bytes, etag = cached
+            self._send_yaml_with_etag(body_bytes, headers, precomputed_etag=etag)
             return
 
-        if self.command == "GET" and resource == "direct-rules":
+        if is_read and resource == "direct-rules":
             mode_param = (query_params.get("mode") or [""])[0]
             with contextlib.closing(rt.connect_readonly()) as conn:
                 row = self._authenticate_subscription(conn, token)
                 if mode_param == "night-cn":
+                    if "campus" not in rt.user_allowed_modes(row):
+                        raise WebRequestError(403, "该账号未启用「校园免流」模式。")
                     yaml_body = rt.render_user_night_cn_rules_yaml(conn, row).encode("utf-8")
                 else:
                     yaml_body = rt.render_user_direct_rules_yaml(conn, row).encode("utf-8")
@@ -351,18 +371,17 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._send_bytes(200, body, "application/json; charset=utf-8", {"Set-Cookie": clear_cookie})
             return
 
-        if self.command == "GET" and resource == "redirect_admin":
+        if is_read and resource == "redirect_admin":
             self._send_bytes(302, b"", "text/plain; charset=utf-8", {"Location": "/admin"})
             return
 
-        if self.command == "GET" and resource == "admin_static":
+        if is_read and resource == "admin_static":
             assert token is not None
             if (
                 not token
                 or token.startswith("/")
                 or token.endswith("/")
                 or "\\" in token
-                or ".." in token
                 or any(not seg or seg.startswith(".") or seg == ".." for seg in token.split("/"))
             ):
                 raise WebRequestError(404, "静态资源不存在。")
@@ -377,10 +396,20 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             mime = self.static_mime_types.get(asset_path.suffix.lower())
             if not mime:
                 raise WebRequestError(404, "不支持的资源类型。")
-            self._send_bytes(200, asset_path.read_bytes(), mime)
+            body = asset_path.read_bytes()
+            etag = f'"{hashlib.sha256(body).hexdigest()[:20]}"'
+            headers = {
+                "ETag": etag,
+                "Cache-Control": "private, max-age=0, must-revalidate",
+            }
+            inm = (self.headers.get("If-None-Match") or "").strip()
+            if self._etag_matches(inm, etag):
+                self._send_bytes(304, b"", mime, headers)
+                return
+            self._send_bytes(200, body, mime, headers)
             return
 
-        if self.command == "GET" and resource == "page":
+        if is_read and resource == "page":
             try:
                 with self._admin_readonly_connection():
                     pass
@@ -427,7 +456,10 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             domains = data.get("domains")
             if not isinstance(domains, list):
                 raise WebRequestError(400, "domains 必须是字符串列表。")
-            ipv6_only = bool(data.get("ipv6_only", False))
+            raw_v6 = data.get("ipv6_only", False)
+            if not isinstance(raw_v6, bool):
+                raise WebRequestError(400, "ipv6_only 必须是布尔值。")
+            ipv6_only = raw_v6
             with self._admin_readonly_connection():
                 pass
             payload = rt.check_direct_domains(domains, ipv6_only=ipv6_only)
@@ -444,13 +476,29 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             data = self._json_body()
             with self._admin_connection() as (conn, _admin):
                 payload = rt.save_direct_rules_config(conn, data)
+                telemetry.state.bump_config_version()
                 rt.render_subscriptions(conn)
             self._send_json(200, payload)
             return
 
         if resource == "api/users" and self.command == "GET":
-            with self._admin_connection() as (conn, admin):
-                self._send_json(200, rt.web_users_payload(conn, admin))
+            telemetry.state.mark_viewer_poll()
+            force_fresh = (query_params.get("fresh") or [""])[0] == "1"
+            collector = rt._active_collector
+            _c, _s, _f, _ok, last_snap_at = telemetry.state.get_counter_snapshot()
+            use_snapshot = (
+                not force_fresh
+                and collector is not None
+                and collector.is_alive()
+                and last_snap_at > 0.0
+                and (time.monotonic() - last_snap_at) <= 5.0
+            )
+            if use_snapshot:
+                with self._admin_readonly_connection() as (conn, admin):
+                    self._send_json(200, rt.web_users_payload(conn, admin, live_read=False))
+            else:
+                with self._admin_connection() as (conn, admin):
+                    self._send_json(200, rt.web_users_payload(conn, admin))
             return
 
         if resource == "api/users" and self.command == "POST":
@@ -485,23 +533,19 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             with self._admin_connection() as (conn, _admin):
                 if conn.execute("SELECT 1 FROM users WHERE username=?", (username,)).fetchone():
                     raise WebRequestError(409, "用户已存在。")
-                self._quiet_call(
-                    rt.cmd_add,
+                created = services.create_user(
                     conn,
-                    argparse.Namespace(
-                        username=username,
-                        quota_gb=str(quota_gb),
-                        note=note,
-                        expires_at=expires_at,
-                        sub_mode=sub_mode,
-                        allowed_modes=allowed_modes,
-                        priority=priority,
-                        assigned_ips=assigned_ips,
-                        down_mbps=down_mbps,
-                        up_mbps=up_mbps,
-                    ),
+                    username=username,
+                    quota_gb=str(quota_gb),
+                    note=note,
+                    expires_at=expires_at,
+                    sub_mode=sub_mode,
+                    allowed_modes=allowed_modes,
+                    priority=priority,
+                    assigned_ips=assigned_ips,
+                    down_mbps=down_mbps,
+                    up_mbps=up_mbps,
                 )
-                created = rt.get_user(conn, username)
                 links = rt.user_links(created)
                 created_payload = {
                     "ok": True,
@@ -511,120 +555,14 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     "subscription": rt.user_link(created),
                     "subscription_campus": links["campus"],
                     "subscription_normal": links["normal"],
-                    "subscription_legacy": links["legacy"],
                 }
             self._send_json(201, created_payload)
             return
 
         if resource == "api/server-quota" and self.command == "PATCH":
             data = self._json_body()
-            has_quota = "quota_tb" in data
-            has_reset_day = "billing_reset_day" in data
-            has_auto_disable = "auto_disable_over_quota" in data
-            has_qos_enabled = "qos_enabled" in data
-            has_qos_total = "qos_total_mbps" in data
-            has_qos_profile = "qos_profile" in data
-            has_night_enabled = "night_free_enabled" in data
-            has_night_start = "night_free_start" in data
-            has_night_end = "night_free_end" in data
-            has_night_delay = "night_free_start_delay_min" in data
-            has_night_lead = "night_free_end_lead_min" in data
-            has_leak_alert = "ipv4_leak_alert_mb" in data
-            if not (
-                has_quota
-                or has_reset_day
-                or has_auto_disable
-                or has_qos_enabled
-                or has_qos_total
-                or has_qos_profile
-                or has_night_enabled
-                or has_night_start
-                or has_night_end
-                or has_night_delay
-                or has_night_lead
-                or has_leak_alert
-            ):
-                raise WebRequestError(400, "请至少提供一个有效的服务器配额、账单、QoS、夜间免费时段或IPv4告警设置字段。")
-            quota_bytes: int | None = None
-            if has_quota:
-                quota_tb = data.get("quota_tb")
-                if isinstance(quota_tb, bool) or not isinstance(quota_tb, (str, int, float)):
-                    raise WebRequestError(400, "服务器月流量必须是数字，单位为 TB。")
-                quota_bytes = rt.parse_server_quota_tb(str(quota_tb))
-            reset_day: int | None = None
-            if has_reset_day:
-                reset_day = rt.parse_billing_reset_day(data.get("billing_reset_day"))
-            auto_disable: bool | None = None
-            if has_auto_disable:
-                raw_auto = data.get("auto_disable_over_quota")
-                if not isinstance(raw_auto, bool):
-                    raise WebRequestError(400, "auto_disable_over_quota 必须是布尔值。")
-                auto_disable = raw_auto
-            new_qos_enabled: bool | None = None
-            if has_qos_enabled:
-                raw_qos = data.get("qos_enabled")
-                if not isinstance(raw_qos, bool):
-                    raise WebRequestError(400, "qos_enabled 必须是布尔值。")
-                new_qos_enabled = raw_qos
-            new_qos_total: int | None = None
-            if has_qos_total:
-                new_qos_total = rt.parse_qos_total_mbps(data.get("qos_total_mbps"))
-            new_qos_profile: str | None = None
-            if has_qos_profile:
-                new_qos_profile = rt.parse_qos_profile(data.get("qos_profile"))
-            new_night_enabled: bool | None = None
-            if has_night_enabled:
-                raw_night = data.get("night_free_enabled")
-                if not isinstance(raw_night, bool):
-                    raise WebRequestError(400, "night_free_enabled 必须是布尔值。")
-                new_night_enabled = raw_night
             with self._admin_connection() as (conn, _admin):
-                if has_night_start or has_night_end:
-                    cur_start, cur_end = rt.night_free_window(conn)
-                    req_start = data.get("night_free_start") if has_night_start else cur_start
-                    req_end = data.get("night_free_end") if has_night_end else cur_end
-                    rt.validate_night_free_window(req_start, req_end)
-                if quota_bytes is not None:
-                    rt.set_server_monthly_quota(conn, quota_bytes)
-                if reset_day is not None:
-                    rt.set_billing_reset_day(conn, reset_day)
-                if auto_disable is not None:
-                    rt.set_auto_disable_over_quota(conn, auto_disable)
-                if new_qos_enabled is not None:
-                    rt.set_qos_enabled(conn, new_qos_enabled)
-                if new_qos_total is not None:
-                    rt.set_qos_total_mbps(conn, new_qos_total)
-                if new_qos_profile is not None:
-                    rt.set_qos_profile(conn, new_qos_profile)
-                if has_night_start or has_night_end:
-                    rt.set_night_free_window(conn, req_start, req_end)
-                if has_night_delay or has_night_lead:
-                    cur_delay, cur_lead = rt.night_free_buffers(conn)
-                    req_delay = data.get("night_free_start_delay_min") if has_night_delay else cur_delay
-                    req_lead = data.get("night_free_end_lead_min") if has_night_lead else cur_lead
-                    rt.set_night_free_buffers(conn, req_delay, req_lead)
-                if new_night_enabled is not None:
-                    rt.set_night_free_enabled(conn, new_night_enabled)
-                if has_leak_alert:
-                    rt.set_ipv4_leak_alert_mb(conn, data.get("ipv4_leak_alert_mb"))
-                ran_runtime = False
-                needs_sub_render = (
-                    quota_bytes is not None
-                    or new_night_enabled is not None
-                    or has_night_start
-                    or has_night_end
-                )
-                if auto_disable is True:
-                    policy_changed, removed_ports = rt.enforce_user_policies(conn)
-                    if policy_changed:
-                        rt.apply_runtime(conn, removed_ports=removed_ports or None)
-                        ran_runtime = True
-                    elif needs_sub_render and rt.all_users(conn):
-                        rt.render_subscriptions(conn)
-                elif needs_sub_render and rt.all_users(conn):
-                    rt.render_subscriptions(conn)
-                if (new_qos_enabled is not None or new_qos_total is not None or new_qos_profile is not None) and not ran_runtime:
-                    rt.sync_qos_and_tc_limits(conn)
+                services.update_server_settings(conn, data)
             self._send_json(200, {"ok": True})
             return
 
@@ -633,19 +571,8 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             self._require_write_headers()
             username = urllib.parse.unquote(match.group(1))
             with self._admin_connection() as (conn, _admin):
-                row = self._web_user(conn, username)
-                if row["is_admin"]:
-                    raise WebRequestError(403, "不能在网页中重置管理员凭据。")
-                rt.collect_usage(conn, render=False, enforce_policy=False)
-                new_token = secrets.token_hex(32)
-                new_password = secrets.token_hex(32)
-                conn.execute(
-                    "UPDATE users SET token=?, password=?, updated_at=? WHERE id=?",
-                    (new_token, new_password, rt.now_iso(), row["id"]),
-                )
-                conn.commit()
-                rt.apply_runtime(conn)
-                updated_row = rt.get_user(conn, username)
+                self._web_user(conn, username)
+                updated_row = services.reset_user_credentials(conn, username)
                 links = rt.user_links(updated_row)
                 reset_payload = {
                     "ok": True,
@@ -655,7 +582,6 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     "subscription": rt.user_link(updated_row),
                     "subscription_campus": links["campus"],
                     "subscription_normal": links["normal"],
-                    "subscription_legacy": links["legacy"],
                 }
             self._send_json(200, reset_payload)
             return
@@ -664,15 +590,9 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
         if match and self.command == "PATCH":
             username = urllib.parse.unquote(match.group(1))
             data = self._json_body()
-            groups = rt.validate_direct_rule_groups_input(data.get("groups"))
             with self._admin_connection() as (conn, _admin):
-                row = self._web_user(conn, username)
-                conn.execute(
-                    "UPDATE users SET direct_rule_groups=?, updated_at=? WHERE id=?",
-                    (json.dumps(groups, separators=(",", ":")), rt.now_iso(), row["id"]),
-                )
-                conn.commit()
-                rt.render_subscriptions(conn)
+                self._web_user(conn, username)
+                groups = services.set_user_direct_groups(conn, username, data.get("groups"))
             self._send_json(200, {"ok": True, "username": username, "direct_rule_groups": groups})
             return
 
@@ -687,135 +607,16 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                     quota_gb = data.get("quota_gb")
                     if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
                         raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
-                    self._quiet_call(rt.cmd_quota, conn, argparse.Namespace(username=username, quota_gb=str(quota_gb)))
+                    services.set_user_quota(conn, username, str(quota_gb))
                 elif operation == "status":
                     enabled = data.get("enabled")
                     if not isinstance(enabled, bool):
                         raise WebRequestError(400, "enabled 必须是布尔值。")
                     if row["is_admin"]:
                         raise WebRequestError(403, "不能在网页中停用管理员。")
-                    self._quiet_call(rt.cmd_toggle, conn, argparse.Namespace(username=username), enabled)
+                    services.set_user_enabled(conn, username, enabled)
                 else:
-                    updates: dict[str, object] = {}
-                    ignored_admin_defaults = False
-                    admin_guard_msg = "管理员享有最高优先级，不受限速、IP 分配、分级或到期限制。"
-                    if row["is_admin"]:
-                        if "note" in data:
-                            updates["note"] = rt.parse_note(data.get("note"))
-                        if "allowed_modes" in data:
-                            parsed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
-                            updates["allowed_modes"] = rt.format_allowed_modes(parsed_modes)
-                            req_mode = data.get("sub_mode")
-                            updates["sub_mode"] = (
-                                rt.parse_sub_mode(req_mode)
-                                if isinstance(req_mode, str) and req_mode in parsed_modes
-                                else parsed_modes[0]
-                            )
-                        elif "sub_mode" in data:
-                            parsed_mode = rt.parse_sub_mode(data.get("sub_mode"))
-                            updates["sub_mode"] = parsed_mode
-                            updates["allowed_modes"] = parsed_mode
-                        if "quota_gb" in data:
-                            quota_gb = data.get("quota_gb")
-                            if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
-                                raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
-                            if rt.parse_quota_gb(str(quota_gb)) != 0:
-                                raise WebRequestError(400, admin_guard_msg)
-                            ignored_admin_defaults = True
-                        if "down_mbps" in data:
-                            if rt.parse_speed_mbps(data.get("down_mbps"), "下载上限") != 0:
-                                raise WebRequestError(400, admin_guard_msg)
-                            ignored_admin_defaults = True
-                        if "up_mbps" in data:
-                            if rt.parse_speed_mbps(data.get("up_mbps"), "上传上限") != 0:
-                                raise WebRequestError(400, admin_guard_msg)
-                            ignored_admin_defaults = True
-                        if "assigned_ips" in data:
-                            if rt.parse_assigned_ips(data.get("assigned_ips"), validate_available=False):
-                                raise WebRequestError(400, admin_guard_msg)
-                            ignored_admin_defaults = True
-                        if "expires_at" in data:
-                            if rt.parse_expires_at(data.get("expires_at")) != "":
-                                raise WebRequestError(400, admin_guard_msg)
-                            ignored_admin_defaults = True
-                        if "priority" in data:
-                            raw_prio = data.get("priority")
-                            if raw_prio not in (None, "", "admin"):
-                                raise WebRequestError(400, admin_guard_msg)
-                            ignored_admin_defaults = True
-                        if not updates:
-                            if ignored_admin_defaults:
-                                self._send_json(200, {"ok": True})
-                                return
-                            raise WebRequestError(400, "请至少提供一个要修改的用户属性。")
-                    else:
-                        if "quota_gb" in data:
-                            quota_gb = data.get("quota_gb")
-                            if isinstance(quota_gb, bool) or not isinstance(quota_gb, (str, int, float)):
-                                raise WebRequestError(400, "流量额度必须是数字，单位为 GB。")
-                            updates["quota_bytes"] = rt.parse_quota_gb(str(quota_gb))
-                        if "note" in data:
-                            updates["note"] = rt.parse_note(data.get("note"))
-                        if "expires_at" in data:
-                            new_expires_at = rt.parse_expires_at(data.get("expires_at"))
-                            old_expires_at = row["expires_at"] or ""
-                            updates["expires_at"] = new_expires_at
-                            if new_expires_at != old_expires_at:
-                                today_cn = rt.today_cn_str()
-                                was_expired = (
-                                    (row["disabled_reason"] or "") == "expired"
-                                    or (bool(old_expires_at) and old_expires_at < today_cn)
-                                )
-                                renewing_to_active = not new_expires_at or new_expires_at >= today_cn
-                                updates["traffic_cycle_start"] = rt.user_cycle_start_for_expiry(
-                                    conn, new_expires_at, is_admin=False
-                                )
-                                if was_expired and renewing_to_active:
-                                    # Expired user renewed to a fresh period: reset previous period usage.
-                                    updates["upload_bytes"] = 0
-                                    updates["download_bytes"] = 0
-                        if "allowed_modes" in data:
-                            parsed_modes = rt.parse_allowed_modes(data.get("allowed_modes"))
-                            updates["allowed_modes"] = rt.format_allowed_modes(parsed_modes)
-                            req_mode = data.get("sub_mode")
-                            updates["sub_mode"] = (
-                                rt.parse_sub_mode(req_mode)
-                                if isinstance(req_mode, str) and req_mode in parsed_modes
-                                else parsed_modes[0]
-                            )
-                        elif "sub_mode" in data:
-                            parsed_mode = rt.parse_sub_mode(data.get("sub_mode"))
-                            updates["sub_mode"] = parsed_mode
-                            updates["allowed_modes"] = parsed_mode
-                        if "priority" in data:
-                            updates["priority"] = rt.parse_priority(data.get("priority"), is_admin=False)
-                        if "assigned_ips" in data:
-                            parsed_ips = rt.parse_assigned_ips(data.get("assigned_ips"), validate_available=True)
-                            updates["assigned_ips"] = json.dumps(parsed_ips, separators=(",", ":"))
-                        if "down_mbps" in data:
-                            updates["down_mbps"] = rt.parse_speed_mbps(data.get("down_mbps"), "下载上限")
-                        if "up_mbps" in data:
-                            updates["up_mbps"] = rt.parse_speed_mbps(data.get("up_mbps"), "上传上限")
-                        if not updates:
-                            raise WebRequestError(400, "请至少提供一个要修改的用户属性。")
-                    rt.collect_usage(conn, render=False, enforce_policy=False)
-                    updates["updated_at"] = rt.now_iso()
-                    assignments = ", ".join(f"{col}=?" for col in updates)
-                    conn.execute(
-                        f"UPDATE users SET {assignments} WHERE id=?",
-                        (*updates.values(), row["id"]),
-                    )
-                    conn.commit()
-                    updated = rt.get_user(conn, username)
-                    recovered = rt.maybe_recover_user(conn, updated)
-                    policy_changed, removed_ports = (
-                        (False, []) if recovered else rt.enforce_user_policies(conn)
-                    )
-                    needs_runtime = any(k in updates for k in ("assigned_ips", "down_mbps", "up_mbps", "priority"))
-                    if recovered or policy_changed or needs_runtime:
-                        rt.apply_runtime(conn, removed_ports=removed_ports or None)
-                    elif any(k in updates for k in ("quota_bytes", "expires_at", "sub_mode", "allowed_modes")):
-                        rt.render_subscriptions(conn)
+                    services.update_user_profile(conn, username, data)
             self._send_json(200, {"ok": True})
             return
 
@@ -827,7 +628,7 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
                 row = self._web_user(conn, username)
                 if row["is_admin"]:
                     raise WebRequestError(403, "不能删除当前管理员。")
-                self._quiet_call(rt.cmd_delete, conn, argparse.Namespace(username=username, yes=True))
+                services.delete_user(conn, username)
             self._send_json(200, {"ok": True})
             return
 
@@ -836,8 +637,10 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
     def _handle(self) -> None:
         rt._reload_local.defer = True
         rt._reload_local.pending = False
+        succeeded = False
         try:
             self._dispatch()
+            succeeded = True
         except WebRequestError as exc:
             self._error(exc.status, str(exc))
         except ManagerError as exc:
@@ -848,13 +651,14 @@ class AdminWebHandler(http.server.BaseHTTPRequestHandler):
             sys.stderr.write(f"[sb-user-web] unhandled {type(exc).__name__}: {exc}\n")
             self._error(500, "服务器处理请求失败。请查看 sb-user-web 服务日志。")
         finally:
-            pending = bool(getattr(rt._reload_local, "pending", False))
+            pending = succeeded and bool(getattr(rt._reload_local, "pending", False))
             rt._reload_local.defer = False
             rt._reload_local.pending = False
             if pending:
                 rt.schedule_deferred_sing_box_reload()
 
     do_GET = _handle
+    do_HEAD = _handle
     do_POST = _handle
     do_PUT = _handle
     do_PATCH = _handle
@@ -923,35 +727,57 @@ class CollectorThread(threading.Thread):
     def sample_once(self) -> dict[int, dict[str, int]]:
         """Read firewall counters and update in-memory access-stack window."""
         counters, _seen = rt.read_counters()
-        user_ids: list[int] = []
-        try:
-            with contextlib.closing(rt.connect_readonly()) as conn:
-                user_ids = [int(row["id"]) for row in rt.active_users(conn)]
-        except (OSError, sqlite3.Error):
-            user_ids = sorted(counters.keys())
-        rt.update_access_stacks(rt._last_family_counters, user_ids)
+        ok_families = getattr(rt, "_last_family_ok", None)
+        partial_read = (
+            ok_families is not None
+            and len(ok_families) < 2
+            and (
+                (rt.command_exists("iptables-save") and "v4" not in ok_families)
+                or (rt.command_exists("ip6tables-save") and "v6" not in ok_families)
+            )
+        )
+        if not partial_read:
+            user_ids: list[int] = []
+            try:
+                with contextlib.closing(rt.connect_readonly()) as conn:
+                    user_ids = [int(r["id"]) for r in conn.execute("SELECT id FROM users WHERE enabled=1 ORDER BY id").fetchall()]
+            except (OSError, sqlite3.Error):
+                user_ids = sorted(counters.keys())
+            fam_totals, _fam_ok = telemetry.state.get_family_state()
+            rt.update_access_stacks(fam_totals or rt._last_family_counters, user_ids)
         with self._lock:
-            self._pending_counters = copy.deepcopy(counters)
+            self._pending_counters = counters
             self._sample_count += 1
         return counters
 
     def flush_now(self) -> bool:
         """Persist accumulated firewall deltas and run policies under process_lock."""
         with rt.process_lock():
-            with contextlib.closing(rt.connect()) as conn:
-                rt.collect_usage(conn, render=True, enforce_policy=True)
+            with contextlib.closing(rt.connect(fast=True)) as conn:
+                # Avoid rewriting 4N YAML files every 180s when no policy changed.
+                rt.collect_usage(conn, render=False, enforce_policy=True)
         with self._lock:
             self._last_flush_mono = time.monotonic()
             self._flush_count += 1
         return True
 
     def run(self) -> None:
-        while not self._stop_event.wait(self.sample_interval):
-            try:
-                self.sample_once()
-            except Exception as exc:
-                with self._lock:
-                    self._last_error = f"{type(exc).__name__}: {exc}"[:160]
+        last_sample_mono = 0.0
+        tick_wait = min(1.0, self.sample_interval)
+        while not self._stop_event.wait(tick_wait):
+            now_mono = time.monotonic()
+            effective_interval = (
+                min(self.sample_interval, 1.5)
+                if telemetry.state.has_active_viewer()
+                else self.sample_interval
+            )
+            if now_mono - last_sample_mono >= effective_interval:
+                last_sample_mono = now_mono
+                try:
+                    self.sample_once()
+                except Exception as exc:
+                    with self._lock:
+                        self._last_error = f"{type(exc).__name__}: {exc}"[:160]
             if time.monotonic() - self._last_flush_mono >= self.flush_interval:
                 try:
                     self.flush_now()
@@ -963,13 +789,15 @@ class CollectorThread(threading.Thread):
 
     def stop(self, *, flush: bool = True, timeout: float = 5.0) -> None:
         self._stop_event.set()
+        exited = True
         if self.is_alive():
             self.join(timeout=timeout)
-        if flush:
+            exited = not self.is_alive()
+        if flush and exited:
             try:
                 self.flush_now()
-            except Exception:
-                pass
+            except Exception as exc:
+                sys.stderr.write(f"[sb-user-web] collector shutdown flush failed: {type(exc).__name__}: {exc}\n")
 
 
 def create_web_server(port: int = WEB_PORT, host: str = WEB_HOST) -> SbUserWebServer:
@@ -1025,8 +853,8 @@ def cmd_web(args: argparse.Namespace) -> None:
             try:
                 with rt.process_lock():
                     rt.reload_sing_box()
-            except Exception:
-                pass
+            except Exception as exc:
+                sys.stderr.write(f"[sb-user-web] shutdown reload failed: {type(exc).__name__}: {exc}\n")
 
 __all__ = [
     'COLLECTOR_SAMPLE_INTERVAL_SECONDS',

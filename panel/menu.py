@@ -233,16 +233,17 @@ def _menu_direct_rules(conn: sqlite3.Connection) -> None:
     cfg = rt.load_direct_rules_config(conn)
     payload = rt.direct_rules_api_payload(conn)
     presets = payload.get("presets") or {}
-    groups = payload.get("groups") or []
+    groups = payload.get("all_groups") or []
+    enabled_set = set(cfg.get("enabled_groups") or [])
+    custom_entries = cfg.get("custom_entries") or []
     print("")
-    print(tui.draw_header("直连规则概览（6组自托管）"))
+    print(tui.draw_header(f"直连规则概览（{len(groups)}组自托管）"))
     rows: list[list[str]] = []
-    for g in groups:
-        gid = g["id"] if isinstance(g, dict) else str(g)
-        title = g.get("title", gid) if isinstance(g, dict) else gid
+    for gid in groups:
         p_info = presets.get(gid) or {}
-        enabled = "开启" if cfg.get("preset_enabled", {}).get(gid, p_info.get("default_enabled", False)) else "关闭"
-        custom_cnt = len(cfg.get("custom_domains", {}).get(gid, []))
+        title = p_info.get("name", gid)
+        enabled = "开启" if gid in enabled_set else "关闭"
+        custom_cnt = sum(1 for entry in custom_entries if isinstance(entry, dict) and entry.get("group") == gid)
         rows.append([gid, str(title), enabled, str(len(p_info.get("domains", []))), str(custom_cnt)])
     print(tui.draw_table(["分组ID", "名称", "预设", "内置数", "自定义数"], rows))
     print("\n说明：完整导入导出与连通性测速请在网页后台「直连规则」页操作。")
@@ -262,7 +263,7 @@ def _menu_policy_overview(conn: sqlite3.Connection) -> None:
     )
     print(
         f"  夜间免费直连：{'开启' if nf.get('enabled') else '关闭'}"
-        f"（配置 {nf.get('start')}–{nf.get('end')}，实际缓冲 {nf.get('effective_start')}–{nf.get('effective_end')}）"
+        f"（配置 {nf.get('start_time')}–{nf.get('end_time')}，实际缓冲 {nf.get('effective_start')}–{nf.get('effective_end')}）"
     )
     print("\n说明：可视化修改QoS/账单/夜间时段请在网页后台「账单与设置」页操作。")
     tui.pause()

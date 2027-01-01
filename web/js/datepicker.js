@@ -1,6 +1,8 @@
 import { $, getTodayCn } from './api.js';
+import { daysInMonth, fmtYmd } from './utils.js';
 
-/* Custom 3-Step Calendar Picker (Year 2025-9999 -> Month -> Day) */
+export { daysInMonth, fmtYmd };
+
 export const DP_MIN_YEAR = 2025;
 export const DP_MAX_YEAR = 9999;
 
@@ -10,20 +12,12 @@ const dpEl = document.createElement('div');
 dpEl.className = 'dp-popover';
 dpEl.setAttribute('role', 'dialog');
 dpEl.setAttribute('aria-label', '选择到期日期');
-const dp = { open: false, target: null, mode: 'day', viewYear: 2025, viewMonth: 1, yearPageStart: 2025 };
+const dp = { open: false, target: null, scrollHost: null, mode: 'day', viewYear: 2025, viewMonth: 1, yearPageStart: 2025 };
 
 export function parseYmdParts(str) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(str || '');
   if (!m) return null;
   return [Number(m[1]), Number(m[2]), Number(m[3])];
-}
-
-export function fmtYmd(y, m, d) {
-  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-}
-
-export function daysInMonth(y, m) {
-  return new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 
 export function isDatePickerOpen() {
@@ -56,10 +50,12 @@ function yearPageStartFor(year) {
 function positionDatePicker() {
   if (!dp.open || !dp.target) return;
   const rect = dp.target.getBoundingClientRect();
-  const pw = 296;
-  const ph = dpEl.offsetHeight || 320;
-  const left = Math.max(12, Math.min(window.innerWidth - pw - 12, rect.left));
-  const spaceBelow = window.innerHeight - rect.bottom;
+  const pw = 304;
+  const ph = dpEl.offsetHeight || 336;
+  const vw = window.visualViewport ? window.visualViewport.width : window.innerWidth;
+  const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+  const left = Math.max(12, Math.min(vw - pw - 12, rect.left));
+  const spaceBelow = vh - rect.bottom;
   const top = spaceBelow >= ph + 10
     ? rect.bottom + 6
     : Math.max(12, rect.top - ph - 6);
@@ -83,13 +79,13 @@ function renderDatePicker() {
     const end = start + 11;
     headHtml = `
       <div class="dp-nav-group">
-        <button class="dp-icon-btn" type="button" data-dp="y-100" title="前 100 年" ${start <= DP_MIN_YEAR ? 'disabled' : ''}>«</button>
+        <button class="dp-icon-btn" type="button" data-dp="y-100" title="前100年" ${start <= DP_MIN_YEAR ? 'disabled' : ''}>«</button>
         <button class="dp-icon-btn" type="button" data-dp="y-12" title="上一页" ${start <= DP_MIN_YEAR ? 'disabled' : ''}>‹</button>
       </div>
       <span class="dp-range-label">${start}–${end}</span>
       <div class="dp-nav-group">
         <button class="dp-icon-btn" type="button" data-dp="y+12" title="下一页" ${end >= DP_MAX_YEAR ? 'disabled' : ''}>›</button>
-        <button class="dp-icon-btn" type="button" data-dp="y+100" title="后 100 年" ${end >= DP_MAX_YEAR ? 'disabled' : ''}>»</button>
+        <button class="dp-icon-btn" type="button" data-dp="y+100" title="后100年" ${end >= DP_MAX_YEAR ? 'disabled' : ''}>»</button>
       </div>`;
     const cells = [];
     for (let y = start; y <= end; y++) {
@@ -159,31 +155,59 @@ export function openDatePicker(inputEl) {
   const selParts = parseYmdParts(inputEl.value.trim());
   const base = selParts || todayParts;
   dp.target = inputEl;
+  dp.scrollHost = inputEl.closest('.dialog-scroll') || null;
   dp.viewYear = Math.max(DP_MIN_YEAR, Math.min(DP_MAX_YEAR, base[0]));
   dp.viewMonth = Math.max(1, Math.min(12, base[1]));
   dp.yearPageStart = yearPageStartFor(dp.viewYear);
   dp.mode = 'day';
   dp.open = true;
 
+  if (dp.scrollHost) dp.scrollHost.addEventListener('scroll', positionDatePicker, { passive: true });
   const host = inputEl.closest('dialog') || document.body;
   if (dpMask.parentNode !== host) host.appendChild(dpMask);
   if (dpEl.parentNode !== host) host.appendChild(dpEl);
   dpMask.classList.add('open');
   dpEl.classList.add('open');
   renderDatePicker();
+  const focusEl = dpEl.querySelector('.dp-cell.is-selected') || dpEl.querySelector('.dp-cell.is-today') || dpEl.querySelector('.dp-cell:not(:disabled)');
+  if (focusEl) focusEl.focus({ preventScroll: true });
 }
 
 export function closeDatePicker() {
   if (!dp.open) return;
+  const returnFocus = dp.target;
+  if (dp.scrollHost) dp.scrollHost.removeEventListener('scroll', positionDatePicker);
   dp.open = false;
   dp.target = null;
+  dp.scrollHost = null;
   dpMask.classList.remove('open');
   dpEl.classList.remove('open');
+  if (returnFocus && typeof returnFocus.focus === 'function') {
+    returnFocus.focus({ preventScroll: true });
+  }
 }
 
 export function initDatePicker() {
   dpMask.addEventListener('click', closeDatePicker);
   window.addEventListener('resize', positionDatePicker);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', positionDatePicker);
+  dpEl.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeDatePicker();
+      return;
+    }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const cells = Array.from(dpEl.querySelectorAll('.dp-cell:not(:disabled)'));
+      const curIdx = cells.indexOf(document.activeElement);
+      if (curIdx < 0) return;
+      e.preventDefault();
+      const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : (dp.mode === 'day' ? 7 : 3) * (e.key === 'ArrowDown' ? 1 : -1);
+      const next = Math.max(0, Math.min(cells.length - 1, curIdx + step));
+      if (cells[next]) cells[next].focus();
+    }
+  });
   dpEl.addEventListener('click', e => {
     const btn = e.target.closest('button');
     if (!btn || btn.disabled) return;

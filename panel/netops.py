@@ -39,7 +39,7 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _runtime
+from . import _runtime, db as _db_mod, telemetry
 from ._runtime import rt
 from .db import ManagerError, WebRequestError
 
@@ -107,12 +107,9 @@ _last_family_ok: set[str] | None = None
 
 
 _stack_prev_counters: dict[int, dict[str, int]] = {}
-
-
 _stack_window: dict[int, list[tuple[float, int, int]]] = {}
-
-
 _last_access_stack: dict[int, str] = {}
+telemetry.state.bind_access_stack_dicts(_stack_prev_counters, _stack_window, _last_access_stack)
 
 
 def find_base_hy2_config() -> tuple[Path, dict]:
@@ -189,7 +186,7 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
             inbound.pop("down_mbps", None)
         target = rt.CONF_DIR / f"30_sbuser_{row['id']}_hysteria2_inbounds.json"
         expected.add(target)
-        rt.atomic_write(target, json.dumps({"inbounds": [inbound]}, ensure_ascii=False, indent=2) + "\n")
+        _write_json_if_changed(target, {"inbounds": [inbound]})
         inbound_tags = [hy2_tag]
         if tuic_base is not None:
             tuic_tag = f"sb-user-tuic-{row['id']}-{row['username']}"
@@ -204,10 +201,7 @@ def render_inbounds(conn: sqlite3.Connection) -> None:
             }]
             tuic_target = rt.CONF_DIR / f"31_sbuser_{row['id']}_tuic_inbounds.json"
             expected.add(tuic_target)
-            rt.atomic_write(
-                tuic_target,
-                json.dumps({"inbounds": [tuic_inbound]}, ensure_ascii=False, indent=2) + "\n",
-            )
+            _write_json_if_changed(tuic_target, {"inbounds": [tuic_inbound]})
             inbound_tags.append(tuic_tag)
         assigned_ips = (
             []
@@ -471,7 +465,10 @@ def sync_counter_rules(conn: sqlite3.Connection, *, flush: bool = True) -> None:
                     tool, "-A", rt.COUNTER_OUT, "-p", "udp", "--sport", str(port),
                     "-m", "comment", "--comment", f"{rt.COUNTER_PREFIX}:{row['id']}:down", "-j", "RETURN",
                 ])
-    conn.execute("UPDATE users SET last_upload_counter=0, last_download_counter=0 WHERE enabled=1")
+    conn.execute(
+        "UPDATE users SET last_upload_counter=0, last_download_counter=0, "
+        "last_ipv4_counter=0, last_ipv6_counter=0 WHERE enabled=1"
+    )
     conn.commit()
 
 
@@ -489,20 +486,43 @@ def remove_counter_rules() -> None:
 
 
 def default_network_interface() -> str | None:
+    global _IFACE_CACHE
     if rt.DRY_RUN or not rt.command_exists("ip"):
         return None
+    use_cache = _run_is_unmocked()
+    now_m = time.monotonic()
+    if use_cache:
+        with _NET_CACHE_LOCK:
+            if _IFACE_CACHE is not None and (now_m - _IFACE_CACHE[0]) < 30.0:
+                return _IFACE_CACHE[1]
+    found: str | None = None
     for cmd in (["ip", "route", "show", "default"], ["ip", "-6", "route", "show", "default"]):
         res = rt.run(cmd, check=False, capture=True)
         match = re.search(r"\bdev\s+([^\s]+)", res.stdout)
         if match and rt.IFACE_RE.fullmatch(match.group(1)):
-            return match.group(1)
-    return None
+            found = match.group(1)
+            break
+    if use_cache:
+        with _NET_CACHE_LOCK:
+            _IFACE_CACHE = (now_m, found)
+    return found
 
 
 def tc_supported() -> bool:
+    global _TC_SUPPORTED_CACHE
     if rt.DRY_RUN:
         return False
-    return rt.command_exists("tc") and rt.command_exists("ip") and rt.default_network_interface() is not None
+    use_cache = _run_is_unmocked()
+    now_m = time.monotonic()
+    if use_cache:
+        with _NET_CACHE_LOCK:
+            if _TC_SUPPORTED_CACHE is not None and (now_m - _TC_SUPPORTED_CACHE[0]) < 30.0:
+                return _TC_SUPPORTED_CACHE[1]
+    supported = rt.command_exists("tc") and rt.command_exists("ip") and rt.default_network_interface() is not None
+    if use_cache:
+        with _NET_CACHE_LOCK:
+            _TC_SUPPORTED_CACHE = (now_m, supported)
+    return supported
 
 
 def remove_tuic_tc_limits() -> None:
@@ -546,21 +566,23 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
             and (row["priority"] if "priority" in row.keys() else "standard") != "vip"
         ]
         weights = rt.qos_weights_for(rt.qos_profile(conn))
-        sys_rate = max(10, total // 10)
-        admin_rate = max(1, (total * weights["admin"]) // 100)
-        vip_rate = max(1, (total * weights["vip"]) // 100)
-        std_rate = max(1, total - admin_rate - vip_rate)
+        # Normalize rates so sys + admin + vip + std never oversubscribes parent 1:1.
+        sys_rate = min(max(1, total // 10), max(1, total - 3)) if total >= 4 else 1
+        allocatable = max(1, total - sys_rate)
+        admin_rate = max(1, (allocatable * weights["admin"]) // 100) if allocatable >= 3 else 1
+        vip_rate = max(1, (allocatable * weights["vip"]) // 100) if allocatable >= 3 else 1
+        std_rate = max(1, allocatable - admin_rate - vip_rate)
 
         mark_rules: list[tuple[list[int], str]] = []
         admin_ports: list[int] = []
         for row in admin_users:
             admin_ports.extend(rt.user_ports(row))
         if admin_ports:
-            mark_rules.append((admin_ports, "0x2000"))
+            mark_rules.append((admin_ports, "0x10000"))
         for idx, row in enumerate(vip_users):
-            mark_rules.append((rt.user_ports(row), f"0x{0x2100 + idx:x}"))
+            mark_rules.append((rt.user_ports(row), f"0x{0x20000 + idx:x}"))
         for idx, row in enumerate(std_users):
-            mark_rules.append((rt.user_ports(row), f"0x{0x2200 + idx:x}"))
+            mark_rules.append((rt.user_ports(row), f"0x{0x30000 + idx:x}"))
 
         for tool in ("iptables", "ip6tables"):
             if not rt.command_exists(tool):
@@ -580,7 +602,9 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
                         check=False,
                     )
 
-        rt.run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
+        cur_qdisc = rt.run(["tc", "qdisc", "show", "dev", iface], check=False, capture=True)
+        if "qdisc htb 1:" in getattr(cur_qdisc, "stdout", ""):
+            rt.run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
         if rt.run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "htb", "default", "99"], check=False).returncode != 0:
             rt.remove_tuic_tc_limits()
             return
@@ -599,7 +623,7 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
         )
         rt.run(["tc", "qdisc", "add", "dev", iface, "parent", "1:10", "handle", "10:", "fq_codel"], check=False)
         rt.run(
-            ["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "all", "prio", "1", "handle", "0x2000", "fw", "flowid", "1:10"],
+            ["tc", "filter", "add", "dev", iface, "parent", "1:", "protocol", "all", "prio", "1", "handle", "0x10000", "fw", "flowid", "1:10"],
             check=False,
         )
         # Tier 1: VIP pool (prio 1)
@@ -610,9 +634,9 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
         if vip_users:
             per_vip_rate = max(1, vip_rate // len(vip_users))
             for idx, row in enumerate(vip_users):
-                minor = 0x100 + idx
+                minor = 0x1000 + idx
                 class_id = f"1:{minor:x}"
-                mark_hex = f"0x{0x2100 + idx:x}"
+                mark_hex = f"0x{0x20000 + idx:x}"
                 down_mbps = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
                 ceil_mbps = min(down_mbps, total) if down_mbps > 0 else total
                 user_rate = min(per_vip_rate, ceil_mbps)
@@ -633,9 +657,9 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
         if std_users:
             per_std_rate = max(1, std_rate // len(std_users))
             for idx, row in enumerate(std_users):
-                minor = 0x200 + idx
+                minor = 0x2000 + idx
                 class_id = f"1:{minor:x}"
-                mark_hex = f"0x{0x2200 + idx:x}"
+                mark_hex = f"0x{0x30000 + idx:x}"
                 down_mbps = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
                 ceil_mbps = min(down_mbps, total) if down_mbps > 0 else total
                 user_rate = min(per_std_rate, ceil_mbps)
@@ -681,7 +705,9 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
                 ],
                 check=False,
             )
-    rt.run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
+    cur_qdisc = rt.run(["tc", "qdisc", "show", "dev", iface], check=False, capture=True)
+    if "qdisc htb 1:" in getattr(cur_qdisc, "stdout", ""):
+        rt.run(["tc", "qdisc", "del", "dev", iface, "root"], check=False)
     if rt.run(["tc", "qdisc", "add", "dev", iface, "root", "handle", "1:", "htb", "default", "1"], check=False).returncode != 0:
         rt.remove_tuic_tc_limits()
         return
@@ -711,12 +737,244 @@ def sync_qos_and_tc_limits(conn: sqlite3.Connection) -> None:
 sync_tuic_tc_limits = sync_qos_and_tc_limits
 
 
+def _write_json_if_changed(path: Path, payload: dict) -> bool:
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    raw = text.encode("utf-8")
+    try:
+        if path.is_file() and path.read_bytes() == raw:
+            return False
+    except OSError:
+        pass
+    rt.atomic_write(path, text)
+    return True
+
+
+_NET_CACHE_LOCK = threading.Lock()
+_IFACE_CACHE: tuple[float, str | None] | None = None
+_TC_SUPPORTED_CACHE: tuple[float, bool] | None = None
+
+
+_ORIG_DB_RUN = _db_mod.run
+
+
+def _run_is_unmocked() -> bool:
+    return rt.run is _ORIG_DB_RUN
+
+
+def _run_stdin(cmd: list[str], script: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, input=script, text=True, check=False, capture_output=True)
+
+
+_COUNTER_LINE_RE = re.compile(r"^\[[0-9]+:([0-9]+)\].*--comment\s+\"?SBU:([0-9]+):(up|down)\"?")
+
+
+def build_iptables_restore_script(
+    users: list[sqlite3.Row],
+    udp_ports: list[int],
+    tcp_ports: list[int],
+    mark_rules: list[tuple[list[int], str]] | None = None,
+) -> str:
+    """Build a single atomic iptables-restore --noflush script covering *filter and *mangle.
+
+    Reduces 22+12N sequential subprocess forks to 1 commit per IP family.
+    """
+    unique_udp = sorted({int(p) for p in udp_ports if 1 <= int(p) <= 65535})
+    unique_tcp = sorted({int(p) for p in tcp_ports if 1 <= int(p) <= 65535})
+    lines: list[str] = [
+        "*filter",
+        f":{rt.COUNTER_IN} - [0:0]",
+        f":{rt.COUNTER_OUT} - [0:0]",
+        f":{rt.FIREWALL_ALLOW_CHAIN} - [0:0]",
+        f"-F {rt.COUNTER_IN}",
+        f"-F {rt.COUNTER_OUT}",
+        f"-F {rt.FIREWALL_ALLOW_CHAIN}",
+    ]
+    for row in users:
+        for port in rt.user_ports(row):
+            lines.append(
+                f'-A {rt.COUNTER_IN} -p udp --dport {port} -m comment --comment "{rt.COUNTER_PREFIX}:{row["id"]}:up" -j RETURN'
+            )
+            lines.append(
+                f'-A {rt.COUNTER_OUT} -p udp --sport {port} -m comment --comment "{rt.COUNTER_PREFIX}:{row["id"]}:down" -j RETURN'
+            )
+    for port in unique_udp:
+        lines.append(
+            f'-A {rt.FIREWALL_ALLOW_CHAIN} -p udp --dport {port} -m comment --comment "Sing-box multi-user {port}" -j ACCEPT'
+        )
+    for port in unique_tcp:
+        lines.append(
+            f'-A {rt.FIREWALL_ALLOW_CHAIN} -p tcp --dport {port} -m comment --comment "Sing-box multi-user tcp {port}" -j ACCEPT'
+        )
+    lines.append("COMMIT")
+    if mark_rules is not None:
+        lines.extend([
+            "*mangle",
+            f":{rt.TC_MANGLE_CHAIN} - [0:0]",
+            f"-F {rt.TC_MANGLE_CHAIN}",
+        ])
+        for ports, mark_hex in mark_rules:
+            for port in ports:
+                lines.append(
+                    f"-A {rt.TC_MANGLE_CHAIN} -p udp --sport {port} -j MARK --set-mark {mark_hex}"
+                )
+        lines.append("COMMIT")
+    return "\n".join(lines) + "\n"
+
+
+def build_tc_batch_script(
+    iface: str,
+    total: int,
+    sys_rate: int,
+    admin_rate: int,
+    vip_rate: int,
+    std_rate: int,
+    vip_users: list[sqlite3.Row],
+    std_users: list[sqlite3.Row],
+    *,
+    delete_existing_root: bool = False,
+) -> str:
+    """Build a single atomic `tc -batch -` script for 3-tier HTB + fq_codel QoS."""
+    lines: list[str] = []
+    if delete_existing_root:
+        lines.append(f"qdisc del dev {iface} root")
+    lines.extend([
+        f"qdisc add dev {iface} root handle 1: htb default 99",
+        f"class add dev {iface} parent 1: classid 1:1 htb rate {total}mbit ceil {total}mbit",
+        f"class add dev {iface} parent 1:1 classid 1:99 htb prio 0 rate {sys_rate}mbit ceil {total}mbit",
+        f"class add dev {iface} parent 1:1 classid 1:10 htb prio 0 rate {admin_rate}mbit ceil {total}mbit",
+        f"qdisc add dev {iface} parent 1:10 handle 10: fq_codel",
+        f"filter add dev {iface} parent 1: protocol all prio 1 handle 0x10000 fw flowid 1:10",
+        f"class add dev {iface} parent 1:1 classid 1:20 htb prio 1 rate {vip_rate}mbit ceil {total}mbit",
+    ])
+    if vip_users:
+        per_vip = max(1, vip_rate // len(vip_users))
+        for idx, row in enumerate(vip_users):
+            minor = 0x1000 + idx
+            cid = f"1:{minor:x}"
+            mark_hex = f"0x{0x20000 + idx:x}"
+            down_mbps = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+            ceil_mbps = min(down_mbps, total) if down_mbps > 0 else total
+            u_rate = min(per_vip, ceil_mbps)
+            lines.append(f"class add dev {iface} parent 1:20 classid {cid} htb prio 1 rate {u_rate}mbit ceil {ceil_mbps}mbit")
+            lines.append(f"qdisc add dev {iface} parent {cid} handle {minor:x}: fq_codel")
+            lines.append(f"filter add dev {iface} parent 1: protocol all prio 1 handle {mark_hex} fw flowid {cid}")
+    lines.append(f"class add dev {iface} parent 1:1 classid 1:30 htb prio 2 rate {std_rate}mbit ceil {total}mbit")
+    if std_users:
+        per_std = max(1, std_rate // len(std_users))
+        for idx, row in enumerate(std_users):
+            minor = 0x2000 + idx
+            cid = f"1:{minor:x}"
+            mark_hex = f"0x{0x30000 + idx:x}"
+            down_mbps = int(row["down_mbps"]) if "down_mbps" in row.keys() else 0
+            ceil_mbps = min(down_mbps, total) if down_mbps > 0 else total
+            u_rate = min(per_std, ceil_mbps)
+            lines.append(f"class add dev {iface} parent 1:30 classid {cid} htb prio 2 rate {u_rate}mbit ceil {ceil_mbps}mbit")
+            lines.append(f"qdisc add dev {iface} parent {cid} handle {minor:x}: fq_codel")
+            lines.append(f"filter add dev {iface} parent 1: protocol all prio 1 handle {mark_hex} fw flowid {cid}")
+    return "\n".join(lines) + "\n"
+
+
+def _compute_qos_plan(conn: sqlite3.Connection, users: list[sqlite3.Row]):
+    total = rt.qos_total_mbps(conn)
+    admin_users = [row for row in users if row["is_admin"]]
+    vip_users = [
+        row for row in users
+        if not row["is_admin"]
+        and (row["priority"] if "priority" in row.keys() else "standard") == "vip"
+    ]
+    std_users = [
+        row for row in users
+        if not row["is_admin"]
+        and (row["priority"] if "priority" in row.keys() else "standard") != "vip"
+    ]
+    weights = rt.qos_weights_for(rt.qos_profile(conn))
+    sys_rate = min(max(1, total // 10), max(1, total - 3)) if total >= 4 else 1
+    allocatable = max(1, total - sys_rate)
+    admin_rate = max(1, (allocatable * weights["admin"]) // 100) if allocatable >= 3 else 1
+    vip_rate = max(1, (allocatable * weights["vip"]) // 100) if allocatable >= 3 else 1
+    std_rate = max(1, allocatable - admin_rate - vip_rate)
+    mark_rules: list[tuple[list[int], str]] = []
+    admin_ports: list[int] = []
+    for row in admin_users:
+        admin_ports.extend(rt.user_ports(row))
+    if admin_ports:
+        mark_rules.append((admin_ports, "0x10000"))
+    for idx, row in enumerate(vip_users):
+        mark_rules.append((rt.user_ports(row), f"0x{0x20000 + idx:x}"))
+    for idx, row in enumerate(std_users):
+        mark_rules.append((rt.user_ports(row), f"0x{0x30000 + idx:x}"))
+    return total, sys_rate, admin_rate, vip_rate, std_rate, vip_users, std_users, mark_rules
+
+
+def apply_firewall_batch(
+    conn: sqlite3.Connection,
+    udp_ports: list[int],
+    *,
+    tcp_ports: list[int] | None = None,
+    flush_counters: bool = True,
+    runner=None,
+) -> bool:
+    """Apply allow rules, counter rules, and 3-tier QoS in ~5-7 atomic subprocess calls."""
+    if rt.DRY_RUN and runner is None:
+        return False
+    exec_stdin = runner or _run_stdin
+    if flush_counters:
+        rt.flush_counter_deltas(conn)
+    users = rt.active_users(conn)
+    qos_on = rt.qos_enabled(conn)
+    mark_rules: list[tuple[list[int], str]] | None = None
+    tc_plan = None
+    if qos_on:
+        tc_plan = _compute_qos_plan(conn, users)
+        mark_rules = tc_plan[-1]
+    script = build_iptables_restore_script(users, udp_ports, tcp_ports or [], mark_rules=mark_rules)
+
+    applied_any = False
+    for tool, restore_tool in (("iptables", "iptables-restore"), ("ip6tables", "ip6tables-restore")):
+        if runner is None and not rt.command_exists(restore_tool):
+            continue
+        res = exec_stdin([restore_tool, "--noflush"], script)
+        if getattr(res, "returncode", 1) != 0:
+            continue
+        applied_any = True
+        if runner is None:
+            # Ensure INPUT/OUTPUT jumps exist once (idempotent check).
+            _ensure_counter_before_allow(tool)
+            if rt.run([tool, "-C", "OUTPUT", "-j", rt.COUNTER_OUT], check=False).returncode != 0:
+                rt.run([tool, "-I", "OUTPUT", "1", "-j", rt.COUNTER_OUT], check=False)
+            if mark_rules is not None:
+                if rt.run([tool, "-t", "mangle", "-C", "OUTPUT", "-j", rt.TC_MANGLE_CHAIN], check=False).returncode != 0:
+                    rt.run([tool, "-t", "mangle", "-I", "OUTPUT", "1", "-j", rt.TC_MANGLE_CHAIN], check=False)
+
+    if applied_any:
+        conn.execute(
+            "UPDATE users SET last_upload_counter=0, last_download_counter=0, "
+            "last_ipv4_counter=0, last_ipv6_counter=0 WHERE enabled=1"
+        )
+        conn.commit()
+        if tc_plan is not None and (runner is not None or rt.tc_supported()):
+            iface = "eth0" if runner is not None else rt.default_network_interface()
+            if iface:
+                total, sys_rate, admin_rate, vip_rate, std_rate, vip_users, std_users, _mr = tc_plan
+                has_htb = False
+                if runner is None:
+                    cur = rt.run(["tc", "qdisc", "show", "dev", iface], check=False, capture=True)
+                    has_htb = "qdisc htb 1:" in getattr(cur, "stdout", "")
+                tc_script = build_tc_batch_script(
+                    iface, total, sys_rate, admin_rate, vip_rate, std_rate,
+                    vip_users, std_users, delete_existing_root=has_htb,
+                )
+                tc_res = exec_stdin(["tc", "-batch", "-"], tc_script)
+                if getattr(tc_res, "returncode", 1) != 0 and runner is None:
+                    rt.remove_tuic_tc_limits()
+    return applied_any
+
+
 def read_counters() -> tuple[dict[int, dict[str, int]], set[tuple[int, str]]]:
     totals: dict[int, dict[str, int]] = {}
     family_totals: dict[int, dict[str, int]] = {}
     seen: set[tuple[int, str]] = set()
     ok_families: set[str] = set()
-    pattern = re.compile(r"^\[[0-9]+:([0-9]+)\].*--comment\s+\"?SBU:([0-9]+):(up|down)\"?")
     for tool in ("iptables-save", "ip6tables-save"):
         if not rt.command_exists(tool):
             continue
@@ -726,13 +984,14 @@ def read_counters() -> tuple[dict[int, dict[str, int]], set[tuple[int, str]]]:
             continue
         ok_families.add(family)
         for line in result.stdout.splitlines():
-            match = pattern.search(line)
+            match = _COUNTER_LINE_RE.search(line)
             if not match:
                 continue
             count, user_id, direction = int(match.group(1)), int(match.group(2)), match.group(3)
             totals.setdefault(user_id, {"up": 0, "down": 0})[direction] += count
             family_totals.setdefault(user_id, {"v4": 0, "v6": 0})[family] += count
             seen.add((user_id, direction))
+    telemetry.state.record_counter_read(totals, seen, family_totals, ok_families)
     rt._last_family_counters = family_totals
     rt._last_family_ok = ok_families
     return totals, seen
@@ -743,53 +1002,21 @@ def update_access_stacks(
     user_ids: list[int],
     now: float | None = None,
 ) -> None:
-    moment = time.monotonic() if now is None else now
-    cutoff = moment - rt.STACK_WINDOW_SECONDS
-    for uid in user_ids:
-        cur = family_counters.get(uid, {"v4": 0, "v6": 0})
-        cur_v4 = int(cur.get("v4", 0))
-        cur_v6 = int(cur.get("v6", 0))
-        prev = rt._stack_prev_counters.get(uid)
-        if prev is not None:
-            dv4 = cur_v4 - prev["v4"] if cur_v4 >= prev["v4"] else cur_v4
-            dv6 = cur_v6 - prev["v6"] if cur_v6 >= prev["v6"] else cur_v6
-        else:
-            # First sample establishes baseline so historical boot counters do not
-            # masquerade as a live 60s IPv4/dual-stack burst after restart.
-            dv4 = 0
-            dv6 = 0
-        rt._stack_prev_counters[uid] = {"v4": cur_v4, "v6": cur_v6}
-        entries = [item for item in rt._stack_window.get(uid, []) if item[0] >= cutoff]
-        if dv4 > 0 or dv6 > 0:
-            entries.append((moment, dv4, dv6))
-        rt._stack_window[uid] = entries
-        sum_v4 = sum(item[1] for item in entries)
-        sum_v6 = sum(item[2] for item in entries)
-        if sum_v4 > 0 and sum_v6 > 0:
-            rt._last_access_stack[uid] = "dual"
-        elif sum_v6 > 0:
-            rt._last_access_stack[uid] = "ipv6"
-        elif sum_v4 > 0:
-            rt._last_access_stack[uid] = "ipv4"
+    telemetry.state.bind_access_stack_dicts(
+        rt._stack_prev_counters, rt._stack_window, rt._last_access_stack
+    )
+    telemetry.state.update_access_stacks(
+        family_counters, user_ids, now=now, window_seconds=rt.STACK_WINDOW_SECONDS
+    )
 
 
 def get_user_access_stack(user_id: int, now: float | None = None) -> tuple[str, str]:
-    moment = time.monotonic() if now is None else now
-    cutoff = moment - rt.STACK_WINDOW_SECONDS
-    entries = [item for item in rt._stack_window.get(user_id, []) if item[0] >= cutoff]
-    if user_id in rt._stack_window:
-        rt._stack_window[user_id] = entries
-    sum_v4 = sum(item[1] for item in entries)
-    sum_v6 = sum(item[2] for item in entries)
-    if sum_v4 > 0 and sum_v6 > 0:
-        stack = "dual"
-    elif sum_v6 > 0:
-        stack = "ipv6"
-    elif sum_v4 > 0:
-        stack = "ipv4"
-    else:
-        stack = "idle"
-    return stack, rt._last_access_stack.get(user_id, "")
+    telemetry.state.bind_access_stack_dicts(
+        rt._stack_prev_counters, rt._stack_window, rt._last_access_stack
+    )
+    return telemetry.state.get_user_access_stack(
+        user_id, now=now, window_seconds=rt.STACK_WINDOW_SECONDS
+    )
 
 
 def render_bt_block_route() -> dict[str, object]:
@@ -886,6 +1113,7 @@ __all__ = [
     'ensure_bt_block_route', 'lock_base_inbound', 'lock_base_hy2_inbound',
     'lock_base_tuic_inbound', 'is_port_available', 'allocate_port',
     'allocate_tuic_port', 'ensure_tuic_ports', 'user_ports', 'active_firewall_ports', 'firewall_backend',
+    'build_iptables_restore_script', 'build_tc_batch_script', 'apply_firewall_batch',
     'firewall_open', 'firewall_close', 'ensure_chain',
     'ensure_firewall_allow_chain', 'sync_firewall_allow_rules',
     'remove_firewall_allow_rules', '_input_chain_targets',

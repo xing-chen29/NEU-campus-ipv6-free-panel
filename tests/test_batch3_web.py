@@ -42,7 +42,7 @@ class TestBatch3Web(unittest.TestCase):
         self.assertIn('id="sys-collector-badge"', html_text)
         self.assertIn('id="sys-collector-detail"', html_text)
         self.assertIn('id="user-status-summary"', html_text)
-        self.assertIn("6个分组", html_text)
+        self.assertIn("7个分组", html_text)
         self.assertNotIn("4个分组", html_text)
 
         api_js = (WEB / "js" / "api.js").read_text(encoding="utf-8")
@@ -54,7 +54,8 @@ class TestBatch3Web(unittest.TestCase):
         self.assertIn(EXPECTED_GROUPS, rules_js)
         self.assertIn("'cn_ipv6'", api_js)
         self.assertIn("'cn_ipv6'", rules_js)
-        self.assertIn("6个分组", rules_js)
+        self.assertIn("getGroupIds().length}个分组", rules_js)
+        self.assertNotIn("6个分组", rules_js)
         self.assertNotIn("4个分组", rules_js)
         self.assertIn("data.collector", settings_js)
         self.assertIn("updateUserStatusSummary", users_js)

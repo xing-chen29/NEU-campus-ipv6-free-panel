@@ -1,4 +1,8 @@
 import { $, escapeHtml, mutate, reloadUsers, request, state, toast } from './api.js';
+import { iconSvg } from './icons.js';
+import { csvEscape, downloadBlob, parseCsvLine } from './utils.js';
+
+let drSearchQuery = '';
 
 const ALL_GROUPS_FALLBACK = ['cn_papers', 'en_papers', 'campus_common', 'custom', 'direct_ips', 'cn_ipv6', 'remote_apps'];
 
@@ -404,12 +408,14 @@ export function renderDirectRules() {
     const totalCount = info.domains.length + customInGroup.length;
     const onCount = info.domains.filter(d => !disabledSet.has(d.domain)).length
       + customInGroup.filter(e => e.enabled !== false).length;
-    return `<div class="rule-cat${activeCat === gid ? ' active' : ''}" data-dr-cat="${escapeHtml(gid)}">
-      <div style="min-width:0">
-        <div class="rule-cat-title">${escapeHtml(info.title)}</div>
-        <div class="rule-cat-sub">${isGroupOn ? `已启用 ${onCount}/${totalCount} 个网站` : '整组已关闭'}</div>
-      </div>
-      <button class="switch${isGroupOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isGroupOn}" data-dr-toggle-group="${escapeHtml(gid)}" aria-label="切换 ${escapeHtml(info.title)} 全局开关"></button>
+    return `<div class="rule-cat-row${activeCat === gid ? ' active' : ''}">
+      <button class="rule-cat${activeCat === gid ? ' active' : ''}" type="button" data-dr-cat="${escapeHtml(gid)}">
+        <span class="u-minw0">
+          <span class="rule-cat-title" style="display:block">${escapeHtml(info.title)}</span>
+          <span class="rule-cat-sub" style="display:block">${isGroupOn ? `${onCount}/${totalCount} 生效` : '已关闭'}</span>
+        </span>
+      </button>
+      <button class="switch${isGroupOn ? ' on' : ''}" type="button" role="switch" aria-checked="${isGroupOn}" data-dr-toggle-group="${escapeHtml(gid)}" aria-label="切换${escapeHtml(info.title)}全局开关"></button>
     </div>`;
   }).join('') + `
     <div class="rules-divider"></div>
@@ -420,12 +426,14 @@ export function renderDirectRules() {
       </div>
       <div class="dr-global-stats">${globalStatusHtml}</div>
     </div>
-    <div class="rule-cat${activeCat === 'users' ? ' active' : ''}" data-dr-cat="users">
-      <div style="min-width:0">
-        <div class="rule-cat-title">生效用户</div>
-        <div class="rule-cat-sub">已配置 ${configuredUsers}/${state.users.length} 人</div>
-      </div>
-      <span class="badge${configuredUsers ? ' good' : ''}">${configuredUsers}人</span>
+    <div class="rule-cat-row${activeCat === 'users' ? ' active' : ''}">
+      <button class="rule-cat${activeCat === 'users' ? ' active' : ''}" type="button" data-dr-cat="users">
+        <span class="u-minw0">
+          <span class="rule-cat-title" style="display:block">生效用户</span>
+          <span class="rule-cat-sub" style="display:block">${configuredUsers}/${state.users.length} 人</span>
+        </span>
+        <span class="badge${configuredUsers ? ' good' : ''}">${configuredUsers}人</span>
+      </button>
     </div>`;
 
   if (activeCat === 'users') {
@@ -471,15 +479,23 @@ export function renderDirectRules() {
     return;
   }
 
+  // Avoid destroying active typing focus when background polls update usersDirectSig.
+  const activeEl = document.activeElement;
+  if (activeEl && rulesDetail.contains(activeEl) && (activeEl.id === 'dr-new-domain' || activeEl.id === 'dr-new-label' || activeEl.id === 'dr-search-input')) {
+    return;
+  }
+
   const info = getPresetInfo(activeCat);
   const isGroupOn = enabledSet.has(activeCat);
   const isIpGroup = activeCat === DR_IP_GROUP_ID;
   const isCnV6Group = activeCat === DR_CN_IPV6_GROUP_ID;
   const isRemoteGroup = activeCat === DR_REMOTE_APPS_GROUP_ID;
   const isCustomGroup = activeCat === 'custom';
+  const q = drSearchQuery.trim().toLowerCase();
+  const matchesQ = (domain, label) => !q || String(domain || '').toLowerCase().includes(q) || String(label || '').toLowerCase().includes(q);
   const customInGroup = customEntries
     .map((entry, idx) => ({ entry, idx }))
-    .filter(item => item.entry.group === activeCat);
+    .filter(item => item.entry.group === activeCat && matchesQ(item.entry.domain, item.entry.label));
 
   const customCards = customInGroup.map(({ entry, idx }) => {
     const isOn = entry.enabled !== false;
@@ -511,7 +527,7 @@ export function renderDirectRules() {
     </div>`;
   }).join('');
 
-  const presetCards = info.domains.map(item => {
+  const presetCards = info.domains.filter(item => matchesQ(item.domain, item.label)).map(item => {
     const isOn = !disabledSet.has(item.domain);
     const v6Badge = isCnV6Group
       ? '<span class="ip-fam v6" style="margin-left:5px">纯IPv6</span>'
@@ -599,7 +615,11 @@ export function renderDirectRules() {
     <div class="add-preview" id="dr-add-preview">${defaultPreview}</div>
     ${quickV6Html}
     ${batchBarHtml}
-    <div class="site-list">${customCards}${presetCards || (!customCards ? `<div class="v-sub" style="grid-column:1 / -1">${emptyHint}</div>` : '')}</div>`;
+    <div class="dr-search-row">
+      ${iconSvg('search', 14)}
+      <input class="input dr-search-input" id="dr-search-input" type="search" value="${escapeHtml(drSearchQuery)}" placeholder="搜索当前分组内的域名、IP、进程名或备注" aria-label="搜索规则">
+    </div>
+    <div class="site-list">${customCards}${presetCards || (!customCards ? `<div class="v-sub u-span-all">${q ? '未找到匹配规则' : emptyHint}</div>` : '')}</div>`;
 }
 
 export async function addDirectRuleFromBar() {
@@ -680,32 +700,27 @@ function parseEnabledFlag(val, fallback = true) {
   return fallback;
 }
 
-function csvEscape(val) {
-  const s = String(val ?? '');
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+function normalizeProcessInput(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/^-\s*/, '').trim();
+  const m = /^PROCESS-NAME\s*,\s*([^,\s#]+)/i.exec(s);
+  if (m) s = m[1].trim();
+  if (!/^[A-Za-z0-9._\-]{1,128}$/.test(s)) return '';
+  if (s.includes('/') || s.includes('\\') || s.startsWith('.') || s.endsWith('.')) return '';
+  return s;
 }
 
-function parseCsvLine(line) {
-  const out = [];
-  let cur = '';
-  let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"' && line[i + 1] === '"') { cur += '"'; i++; }
-      else if (ch === '"') inQuotes = false;
-      else cur += ch;
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ',') {
-      out.push(cur.trim());
-      cur = '';
-    } else {
-      cur += ch;
-    }
-  }
-  out.push(cur.trim());
-  return out;
+function normalizeRuleValueForGroup(gid, raw) {
+  if (gid === DR_IP_GROUP_ID) return normalizeDirectIpInput(raw).value;
+  if (gid === DR_REMOTE_APPS_GROUP_ID) return normalizeProcessInput(raw);
+  return normalizeRootDomain(raw);
+}
+
+function normalizeDirectMode(gid, rawMode) {
+  if (gid === DR_CN_IPV6_GROUP_ID) return 'pure_ipv6';
+  if (gid === 'custom' && String(rawMode || '').trim() === 'pure_ipv6') return 'pure_ipv6';
+  return 'dual_stack';
 }
 
 function collectAllDirectRuleItems() {
@@ -721,7 +736,8 @@ function collectAllDirectRuleItems() {
         groupTitle: info.title,
         domain: d.domain,
         label: d.label || d.domain,
-        enabled: !disabledSet.has(d.domain)
+        enabled: !disabledSet.has(d.domain),
+        mode: normalizeDirectMode(gid, gid === DR_CN_IPV6_GROUP_ID ? 'pure_ipv6' : 'dual_stack')
       });
     }
     for (const c of customEntries) {
@@ -731,7 +747,8 @@ function collectAllDirectRuleItems() {
         groupTitle: info.title,
         domain: c.domain,
         label: c.label || c.domain,
-        enabled: c.enabled !== false
+        enabled: c.enabled !== false,
+        mode: normalizeDirectMode(gid, c.mode)
       });
     }
   }
@@ -776,16 +793,37 @@ export function initRules() {
 
   if (rulesDetail) {
     rulesDetail.addEventListener('input', e => {
+      if (e.target.id === 'dr-search-input') {
+        drSearchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        const listEl = rulesDetail.querySelector('.site-list');
+        if (listEl) {
+          const q = drSearchQuery.trim().toLowerCase();
+          const match = (d, l) => !q || String(d || '').toLowerCase().includes(q) || String(l || '').toLowerCase().includes(q);
+          listEl.querySelectorAll('.site-item').forEach(card => {
+            const title = (card.querySelector('.site-name') || {}).textContent || '';
+            const dom = (card.querySelector('.site-domain') || {}).textContent || '';
+            card.style.display = match(dom, title) ? '' : 'none';
+          });
+        }
+        if (typeof pos === 'number') {
+          try { e.target.setSelectionRange(pos, pos); } catch (_) {}
+        }
+        return;
+      }
       if (e.target.id !== 'dr-new-domain') return;
       const preview = $('#dr-add-preview');
       if (!preview) return;
       const raw = e.target.value.trim();
       const isIpGroup = state.drActiveCat === DR_IP_GROUP_ID;
+      const isRemoteGroup = state.drActiveCat === DR_REMOTE_APPS_GROUP_ID;
       if (!raw) {
         preview.className = 'add-preview';
         preview.textContent = isIpGroup
           ? '支持单个IPv4/IPv6（自动补/32或/128）、CIDR网段或Clash规则行，自动附加no-resolve并禁止0.0.0.0/0与::/0'
-          : '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）';
+          : (isRemoteGroup
+            ? '默认关闭；按进程名直连可能产生校园网IPv4流量，仅在明确需要时开启'
+            : '自动提取根域名（如 lib.neu.edu.cn → neu.edu.cn，edu.cn 保持不变）');
         return;
       }
       if (isIpGroup) {
@@ -910,11 +948,25 @@ export function initRules() {
         const idx = Number(btn.dataset.drDelCustom);
         const removed = (state.drData.custom_entries || [])[idx];
         const next = (state.drData.custom_entries || []).filter((_, i) => i !== idx);
-        await saveDirectRules({
+        const ok = await saveDirectRules({
           enabled_groups: state.drData.enabled_groups,
           disabled_domains: state.drData.disabled_domains,
           custom_entries: next
-        }, removed ? `已删除 ${removed.domain}` : '已删除');
+        });
+        if (ok && removed) {
+          toast(`已删除 ${removed.domain}`, false, {
+            label: '撤销',
+            onClick: async () => {
+              const restored = [...(state.drData.custom_entries || [])];
+              restored.splice(Math.min(idx, restored.length), 0, removed);
+              await saveDirectRules({
+                enabled_groups: state.drData.enabled_groups,
+                disabled_domains: state.drData.disabled_domains,
+                custom_entries: restored
+              }, `已恢复 ${removed.domain}`);
+            }
+          });
+        }
         return;
       }
       if (btn.dataset.drUserPill) {
@@ -942,20 +994,30 @@ export function initRules() {
         const targetGroups = selectAll ? [...getGroupIds()] : [];
         if (state.busy) return;
         state.busy = true;
+        const bulkBtns = rulesDetail.querySelectorAll('[data-dr-bulk-users]');
+        bulkBtns.forEach(b => { b.disabled = true; });
+        let failCount = 0;
         try {
           for (const u of state.users) {
-            await request(`/users/${encodeURIComponent(u.username)}/direct-rules`, {
-              method: 'PATCH',
-              body: JSON.stringify({ groups: targetGroups })
-            });
+            try {
+              await request(`/users/${encodeURIComponent(u.username)}/direct-rules`, {
+                method: 'PATCH',
+                body: JSON.stringify({ groups: targetGroups })
+              });
+            } catch (_) {
+              failCount += 1;
+            }
           }
-          toast(selectAll ? '已为全部用户全选直连分组' : '已为全部用户清空直连分组');
-          await reloadUsers(true);
-          renderDirectRules();
-        } catch (err) {
-          toast(err.message, true);
+          if (failCount === 0) {
+            toast(selectAll ? '已为全部用户全选直连分组' : '已为全部用户清空直连分组');
+          } else {
+            toast(`批量更新完成，${failCount}人失败`, true);
+          }
         } finally {
           state.busy = false;
+          bulkBtns.forEach(b => { b.disabled = false; });
+          await reloadUsers(true);
+          renderDirectRules();
         }
       }
     });
@@ -966,8 +1028,9 @@ export function initRules() {
     importBtn.addEventListener('click', () => {
       const fallbackGid = state.drActiveCat === 'users' ? 'custom' : state.drActiveCat;
       const info = getPresetInfo(fallbackGid);
+      const gCount = getGroupIds().length;
       $('#imp-title').textContent = '导入直连规则';
-      $('#imp-desc').textContent = `支持一次导入全部6个分组，自动提取根域名去重；省略分组列时默认归入「${info.title}」。`;
+      $('#imp-desc').textContent = `支持一次导入全部${gCount}个分组，自动去重并保留进程名大小写；省略分组列时默认归入「${info.title}」。`;
       $('#imp-overwrite').checked = false;
       importDialog.showModal();
     });
@@ -985,12 +1048,7 @@ export function initRules() {
         'IP直连,202.118.0.0/19,东北大学校园网段,1'
       ];
       const csv = '\uFEFF' + lines.join('\r\n') + '\r\n';
-      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'direct-rules-template.csv';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(csv, 'direct-rules-template.csv', 'text/csv;charset=utf-8');
     });
   }
 
@@ -1029,7 +1087,11 @@ export function initRules() {
                 fileEnabledGroups = obj.enabled_groups.map(resolveGroupId).filter(g => validGroupSet.has(g));
               }
               if (Array.isArray(obj.disabled_domains)) {
-                fileDisabledDomains = obj.disabled_domains.map(normalizeRootDomain).filter(Boolean);
+                fileDisabledDomains = obj.disabled_domains
+                  .map(raw => (raw && typeof raw === 'string' && /\.exe$/i.test(raw.trim()))
+                    ? normalizeProcessInput(raw)
+                    : (normalizeRootDomain(raw) || normalizeProcessInput(raw)))
+                  .filter(Boolean);
               }
             }
             const list = Array.isArray(obj)
@@ -1037,14 +1099,15 @@ export function initRules() {
               : (Array.isArray(obj.items) ? obj.items : (obj.custom_entries || obj.sites || obj.domains || []));
             list.forEach(item => {
               if (typeof item === 'string') {
-                rawRecords.push({ group: fallbackGid, domain: item, label: '', enabled: true });
+                rawRecords.push({ group: fallbackGid, domain: item, label: '', enabled: true, mode: '' });
               } else if (item && typeof item === 'object') {
                 const g = resolveGroupId(item.group) || fallbackGid;
                 rawRecords.push({
                   group: g,
                   domain: item.domain,
                   label: item.label || item.name || '',
-                  enabled: parseEnabledFlag(item.enabled, true)
+                  enabled: parseEnabledFlag(item.enabled, true),
+                  mode: item.mode || ''
                 });
               }
             });
@@ -1062,26 +1125,29 @@ export function initRules() {
             if (/^(group|分组|组|domain|域名|网站)$/i.test(cols[0]) && (!cols[1] || /^(domain|域名|网站|label|备注)$/i.test(cols[1]))) {
               return;
             }
-            if (cols.length >= 4) {
+            if (cols.length >= 5) {
               const g = resolveGroupId(cols[0]) || fallbackGid;
-              rawRecords.push({ group: g, domain: cols[1], label: cols[2] || '', enabled: parseEnabledFlag(cols[3], true) });
+              rawRecords.push({ group: g, domain: cols[1], label: cols[2] || '', enabled: parseEnabledFlag(cols[3], true), mode: cols[4] || '' });
+            } else if (cols.length === 4) {
+              const g = resolveGroupId(cols[0]) || fallbackGid;
+              rawRecords.push({ group: g, domain: cols[1], label: cols[2] || '', enabled: parseEnabledFlag(cols[3], true), mode: '' });
             } else if (cols.length === 3) {
               const g0 = resolveGroupId(cols[0]);
               if (g0) {
-                rawRecords.push({ group: g0, domain: cols[1], label: cols[2] || '', enabled: true });
+                rawRecords.push({ group: g0, domain: cols[1], label: cols[2] || '', enabled: true, mode: '' });
               } else {
-                rawRecords.push({ group: fallbackGid, domain: cols[0], label: cols[1] || '', enabled: parseEnabledFlag(cols[2], true) });
+                rawRecords.push({ group: fallbackGid, domain: cols[0], label: cols[1] || '', enabled: parseEnabledFlag(cols[2], true), mode: '' });
               }
             } else if (cols.length === 2) {
               const g0 = resolveGroupId(cols[0]);
-              const validCol1 = g0 === DR_IP_GROUP_ID ? Boolean(normalizeDirectIpInput(cols[1]).value) : Boolean(normalizeRootDomain(cols[1]));
+              const validCol1 = g0 ? Boolean(normalizeRuleValueForGroup(g0, cols[1])) : false;
               if (g0 && validCol1) {
-                rawRecords.push({ group: g0, domain: cols[1], label: '', enabled: true });
+                rawRecords.push({ group: g0, domain: cols[1], label: '', enabled: true, mode: '' });
               } else {
-                rawRecords.push({ group: fallbackGid, domain: cols[0], label: cols[1] || '', enabled: true });
+                rawRecords.push({ group: fallbackGid, domain: cols[0], label: cols[1] || '', enabled: true, mode: '' });
               }
             } else {
-              rawRecords.push({ group: fallbackGid, domain: cols[0], label: '', enabled: true });
+              rawRecords.push({ group: fallbackGid, domain: cols[0], label: '', enabled: true, mode: '' });
             }
           });
         } else {
@@ -1090,11 +1156,16 @@ export function initRules() {
             if (!trimmed || trimmed.startsWith('#') || /^payload\s*:/i.test(trimmed)) return;
             const ipm = /IP-CIDR6?\s*,\s*([^,\s#]+)/i.exec(trimmed);
             if (ipm) {
-              rawRecords.push({ group: DR_IP_GROUP_ID, domain: ipm[1], label: '', enabled: true });
+              rawRecords.push({ group: DR_IP_GROUP_ID, domain: ipm[1], label: '', enabled: true, mode: 'dual_stack' });
+              return;
+            }
+            const pm = /PROCESS-NAME\s*,\s*([^,\s#]+)/i.exec(trimmed);
+            if (pm) {
+              rawRecords.push({ group: DR_REMOTE_APPS_GROUP_ID, domain: pm[1], label: '', enabled: true, mode: 'dual_stack' });
               return;
             }
             const m = /DOMAIN(?:-SUFFIX)?\s*,\s*([^,\s#]+)/i.exec(trimmed);
-            rawRecords.push({ group: fallbackGid, domain: m ? m[1] : trimmed, label: '', enabled: true });
+            rawRecords.push({ group: fallbackGid, domain: m ? m[1] : trimmed, label: '', enabled: true, mode: '' });
           });
         }
 
@@ -1102,7 +1173,11 @@ export function initRules() {
 
         const presetMap = {};
         for (const gid of groupIds) {
-          presetMap[gid] = new Set(getPresetInfo(gid).domains.map(d => d.domain.toLowerCase()));
+          presetMap[gid] = new Set(getPresetInfo(gid).domains.map(d => gid === DR_REMOTE_APPS_GROUP_ID ? d.domain.toLowerCase() : d.domain.toLowerCase()));
+        }
+        const presetCanonical = {};
+        for (const gid of groupIds) {
+          presetCanonical[gid] = new Map(getPresetInfo(gid).domains.map(d => [d.domain.toLowerCase(), d.domain]));
         }
 
         const nextEnabledGroups = (overwrite && fileEnabledGroups !== null)
@@ -1113,9 +1188,10 @@ export function initRules() {
           : (state.drData.disabled_domains || []));
 
         const customMap = new Map();
+        const entryKey = (g, d) => `${g}::${g === DR_REMOTE_APPS_GROUP_ID ? String(d).toLowerCase() : d}`;
         if (!overwrite) {
           for (const c of (state.drData.custom_entries || [])) {
-            customMap.set(`${c.group}::${c.domain}`, { ...c });
+            customMap.set(entryKey(c.group, c.domain), { ...c, mode: normalizeDirectMode(c.group, c.mode) });
           }
         }
 
@@ -1126,30 +1202,31 @@ export function initRules() {
 
         for (const rec of rawRecords) {
           const gid = validGroupSet.has(rec.group) ? rec.group : fallbackGid;
-          const dom = gid === DR_IP_GROUP_ID
-            ? normalizeDirectIpInput(rec.domain).value
-            : normalizeRootDomain(rec.domain);
+          const dom = normalizeRuleValueForGroup(gid, rec.domain);
           if (!dom) { skippedCount++; continue; }
           touchedGroups.add(gid);
-          if (presetMap[gid] && presetMap[gid].has(dom)) {
-            const wasDisabled = nextDisabledSet.has(dom);
-            if (rec.enabled) nextDisabledSet.delete(dom);
-            else nextDisabledSet.add(dom);
+          const lookupDom = dom.toLowerCase();
+          if (presetMap[gid] && presetMap[gid].has(lookupDom)) {
+            const canonical = presetCanonical[gid].get(lookupDom) || dom;
+            const wasDisabled = nextDisabledSet.has(canonical);
+            if (rec.enabled) nextDisabledSet.delete(canonical);
+            else nextDisabledSet.add(canonical);
             if (wasDisabled === rec.enabled) updatedCount++;
             continue;
           }
-          const key = `${gid}::${dom}`;
+          const key = entryKey(gid, dom);
           const label = String(rec.label || '').trim();
           if (customMap.has(key)) {
             const prev = customMap.get(key);
             const nextLabel = label || prev.label || dom;
             const nextEnabled = rec.enabled !== false;
-            if (prev.label !== nextLabel || (prev.enabled !== false) !== nextEnabled) {
-              customMap.set(key, { group: gid, domain: dom, label: nextLabel, enabled: nextEnabled });
+            const nextMode = rec.mode ? normalizeDirectMode(gid, rec.mode) : normalizeDirectMode(gid, prev.mode);
+            if (prev.label !== nextLabel || (prev.enabled !== false) !== nextEnabled || normalizeDirectMode(gid, prev.mode) !== nextMode) {
+              customMap.set(key, { group: gid, domain: dom, label: nextLabel, enabled: nextEnabled, mode: nextMode });
               updatedCount++;
             }
           } else {
-            customMap.set(key, { group: gid, domain: dom, label: label || dom, enabled: rec.enabled !== false });
+            customMap.set(key, { group: gid, domain: dom, label: label || dom, enabled: rec.enabled !== false, mode: normalizeDirectMode(gid, rec.mode) });
             addedCount++;
           }
         }
@@ -1176,23 +1253,19 @@ export function initRules() {
   if (exportCsvBtn) {
     exportCsvBtn.addEventListener('click', () => {
       const items = collectAllDirectRuleItems();
-      const rows = ['group,domain,label,enabled'];
+      const rows = ['group,domain,label,enabled,mode'];
       for (const it of items) {
         rows.push([
           csvEscape(it.groupTitle),
           csvEscape(it.domain),
           csvEscape(it.label),
-          it.enabled ? '1' : '0'
+          it.enabled ? '1' : '0',
+          csvEscape(it.mode || 'dual_stack')
         ].join(','));
       }
       const csv = '\uFEFF' + rows.join('\r\n') + '\r\n';
-      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'direct-rules-all.csv';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(`已导出全部6个分组共${items.length}条规则（CSV）`);
+      downloadBlob(csv, 'direct-rules-all.csv', 'text/csv;charset=utf-8');
+      toast(`已导出全部${getGroupIds().length}个分组共${items.length}条规则（CSV）`);
     });
   }
 
@@ -1206,15 +1279,10 @@ export function initRules() {
         enabled_groups: state.drData.enabled_groups || [],
         disabled_domains: state.drData.disabled_domains || [],
         custom_entries: state.drData.custom_entries || [],
-        items: items.map(({ group, domain, label, enabled }) => ({ group, domain, label, enabled }))
+        items: items.map(({ group, domain, label, enabled, mode }) => ({ group, domain, label, enabled, mode }))
       };
-      const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'direct-rules-backup.json';
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast(`已导出全部6个分组共${items.length}条规则（JSON）`);
+      downloadBlob(JSON.stringify(payload, null, 2), 'direct-rules-backup.json', 'application/json');
+      toast(`已导出全部${getGroupIds().length}个分组共${items.length}条规则（JSON）`);
     });
   }
 }

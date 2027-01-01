@@ -39,7 +39,7 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _runtime
+from . import _runtime, telemetry
 from ._runtime import rt
 from .db import ManagerError, WebRequestError
 
@@ -49,22 +49,18 @@ _speed_sample: tuple[float, dict[int, int]] | None = None
 _cpu_sample: tuple[int, int] | None = None
 
 
-def _flush_counters_inner(
-    conn: sqlite3.Connection,
-) -> tuple[set[tuple[int, str]], list[sqlite3.Row], str]:
-    counters, seen = rt.read_counters()
-    family_counters = rt._last_family_counters or {}
-    ok_families = getattr(rt, "_last_family_ok", None)
-    users = rt.active_users(conn)
-    rt.update_access_stacks(family_counters, [int(row["id"]) for row in users])
-    wrote_usage = False
-    server_delta_up = 0
-    server_delta_down = 0
-    today_cn = rt.today_cn_str()
-    night_active = rt.is_night_free_active_now(conn)
-    alert_mb = rt.ipv4_leak_alert_mb(conn)
-    alert_threshold_bytes = alert_mb * 1024 * 1024 if alert_mb > 0 else 0
-    partial_read = (
+_SYS_STATUS_CACHE_LOCK = threading.Lock()
+_SYS_STATUS_CACHE: tuple[float, dict[str, object]] | None = None
+_USAGE_EPOCH = 0
+
+
+def _bump_usage_epoch() -> None:
+    global _USAGE_EPOCH
+    _USAGE_EPOCH += 1
+
+
+def _is_partial_counter_read(ok_families: set[str] | None) -> bool:
+    return (
         ok_families is not None
         and len(ok_families) < 2
         and (
@@ -72,12 +68,41 @@ def _flush_counters_inner(
             or (rt.command_exists("ip6tables-save") and "v6" not in ok_families)
         )
     )
-    if partial_read:
+
+
+def _flush_counters_inner(
+    conn: sqlite3.Connection,
+) -> tuple[set[tuple[int, str]], list[sqlite3.Row], str]:
+    before_mono = telemetry.state.get_counter_snapshot()[4]
+    counters, seen = rt.read_counters()
+    _, _, family_counters, ok_families, after_mono = telemetry.state.get_counter_snapshot()
+    if after_mono == before_mono:
+        family_counters = getattr(rt, "_last_family_counters", None) or {}
+        ok_families = getattr(rt, "_last_family_ok", None)
+    users = rt.active_users(conn)
+    today_cn = rt.today_cn_str()
+    if _is_partial_counter_read(ok_families):
         return seen, users, today_cn
+    rt.update_access_stacks(family_counters, [int(row["id"]) for row in users])
+    wrote_usage = False
+    server_delta_up = 0
+    server_delta_down = 0
+    night_active = rt.is_night_free_active_now(conn)
+    alert_mb = rt.ipv4_leak_alert_mb(conn)
+    alert_threshold_bytes = alert_mb * 1024 * 1024 if alert_mb > 0 else 0
 
     stamp = rt.now_iso()
+    existing_daytime_v4: dict[int, int] = {}
+    if alert_threshold_bytes > 0:
+        for drow in conn.execute(
+            "SELECT user_id, daytime_ipv4_bytes FROM daily_usage WHERE day=?",
+            (today_cn,),
+        ).fetchall():
+            existing_daytime_v4[int(drow["user_id"])] = int(drow["daytime_ipv4_bytes"])
     for row in users:
         uid = int(row["id"])
+        if rt.DRY_RUN and uid not in counters and uid not in family_counters:
+            continue
         row_keys = row.keys()
         current = counters.get(uid, {"up": 0, "down": 0})
         old_up = row["last_upload_counter"]
@@ -123,11 +148,9 @@ def _flush_counters_inner(
                 (today_cn, uid, delta_up, delta_down, dv4, dv6, daytime_dv4),
             )
             if alert_threshold_bytes > 0 and daytime_dv4 > 0 and not row["is_admin"]:
-                drow = conn.execute(
-                    "SELECT daytime_ipv4_bytes FROM daily_usage WHERE day=? AND user_id=?",
-                    (today_cn, uid),
-                ).fetchone()
-                if drow is not None and int(drow["daytime_ipv4_bytes"]) >= alert_threshold_bytes:
+                new_daytime_v4 = existing_daytime_v4.get(uid, 0) + daytime_dv4
+                existing_daytime_v4[uid] = new_daytime_v4
+                if new_daytime_v4 >= alert_threshold_bytes:
                     conn.execute(
                         "UPDATE users SET last_ipv4_leak_at=? WHERE id=?",
                         (stamp, uid),
@@ -137,6 +160,7 @@ def _flush_counters_inner(
         rt.add_server_cycle_usage(conn, server_delta_up, server_delta_down)
     if wrote_usage:
         conn.commit()
+        _bump_usage_epoch()
     return seen, users, today_cn
 
 
@@ -164,7 +188,8 @@ def collect_usage(
         if pruned.rowcount > 0:
             conn.commit()
         expected = {(row["id"], direction) for row in users for direction in ("up", "down")}
-        if not expected.issubset(seen):
+        partial_read = _is_partial_counter_read(getattr(rt, "_last_family_ok", None))
+        if not partial_read and not expected.issubset(seen):
             udp_ports, tcp_ports = rt.active_firewall_ports(conn)
             rt.sync_firewall_allow_rules(udp_ports, tcp_ports=tcp_ports)
             rt.sync_counter_rules(conn, flush=False)
@@ -183,28 +208,24 @@ def measure_speeds(
     rows: list[sqlite3.Row], now: float | None = None
 ) -> tuple[int | None, dict[int, int | None]]:
     """Bytes per second of upload plus download since the previous sample."""
-    moment = time.monotonic() if now is None else now
     current = {
         int(row["id"]): int(row["upload_bytes"]) + int(row["download_bytes"]) for row in rows
     }
-    per_user: dict[int, int | None] = {user_id: None for user_id in current}
-    total: int | None = None
-    if rt._speed_sample is not None:
-        previous_at, previous = rt._speed_sample
-        elapsed = moment - previous_at
-        common = [user_id for user_id in current if user_id in previous]
-        if elapsed >= 0.2 and common:
-            deltas = [max(0, current[user_id] - previous[user_id]) for user_id in common]
-            total = int(sum(deltas) / elapsed)
-            for user_id, delta in zip(common, deltas):
-                per_user[user_id] = int(delta / elapsed)
-    rt._speed_sample = (moment, current)
+    if rt._speed_sample is None:
+        telemetry.state.reset_speed_sample()
+    total, per_user = telemetry.state.measure_speeds(current, now=now)
+    rt._speed_sample = telemetry.state._speed_sample
     return total, per_user
 
 
 def read_sing_box_status() -> dict[str, object]:
+    global _SYS_STATUS_CACHE
     if rt.DRY_RUN:
         return {"active_state": "dry-run", "uptime_seconds": None, "available": False}
+    now_m = time.monotonic()
+    with _SYS_STATUS_CACHE_LOCK:
+        if _SYS_STATUS_CACHE is not None and (now_m - _SYS_STATUS_CACHE[0]) < 3.0:
+            return dict(_SYS_STATUS_CACHE[1])
     if not rt.command_exists("systemctl"):
         return {"active_state": "unknown", "uptime_seconds": None, "available": False}
     result = rt.run(
@@ -235,11 +256,14 @@ def read_sing_box_status() -> dict[str, object]:
         enter_mono_us = 0
     if active_state == "active" and enter_mono_us > 0:
         uptime_seconds = max(0, int(time.monotonic() - enter_mono_us / 1_000_000))
-    return {
+    status = {
         "active_state": active_state,
         "uptime_seconds": uptime_seconds,
         "available": True,
     }
+    with _SYS_STATUS_CACHE_LOCK:
+        _SYS_STATUS_CACHE = (now_m, status)
+    return dict(status)
 
 
 def read_cpu_percent() -> float | None:
@@ -258,35 +282,34 @@ def read_cpu_percent() -> float | None:
     idle = fields[3] + (fields[4] if len(fields) > 4 else 0)
     total = sum(fields)
     if rt._cpu_sample is None:
-        rt._cpu_sample = (idle, total)
-        return None
-    prev_idle, prev_total = rt._cpu_sample
+        telemetry.state.reset_cpu_sample()
+    pct = telemetry.state.compute_cpu_percent(total, idle)
     rt._cpu_sample = (idle, total)
-    total_delta = total - prev_total
-    idle_delta = idle - prev_idle
-    if total_delta <= 0:
-        return None
-    pct = max(0.0, min(100.0, (1.0 - idle_delta / total_delta) * 100.0))
-    return round(pct, 1)
+    return pct
 
 
 def read_memory_info() -> dict[str, object] | None:
+    values: dict[str, int] = {}
     try:
-        text = Path("/proc/meminfo").read_text(encoding="utf-8")
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if ":" not in line:
+                    continue
+                key, rest = line.split(":", 1)
+                k = key.strip()
+                if k not in ("MemTotal", "MemAvailable"):
+                    continue
+                tokens = rest.split()
+                if not tokens:
+                    continue
+                try:
+                    values[k] = int(tokens[0]) * 1024
+                except ValueError:
+                    continue
+                if "MemTotal" in values and "MemAvailable" in values:
+                    break
     except OSError:
         return None
-    values: dict[str, int] = {}
-    for line in text.splitlines():
-        if ":" not in line:
-            continue
-        key, rest = line.split(":", 1)
-        tokens = rest.split()
-        if not tokens:
-            continue
-        try:
-            values[key.strip()] = int(tokens[0]) * 1024
-        except ValueError:
-            continue
     total = values.get("MemTotal")
     available = values.get("MemAvailable")
     if not total or available is None or total <= 0:
@@ -497,16 +520,43 @@ def web_user_payload(
         "subscription": rt.user_link(row),
         "subscription_campus": rt.user_link(row, "campus"),
         "subscription_normal": rt.user_link(row, "normal"),
-        "subscription_legacy": rt.user_links(row)["legacy"],
     }
 
 
-def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str, object]:
-    # The page polls once a second. Keep counters current without rewriting
-    # every subscription file or running policy reloads.
-    rt.collect_usage(conn, render=False, enforce_policy=False)
-    rows = rt.all_users(conn)
-    total_speed, speeds = rt.measure_speeds(rows)
+def web_users_payload(
+    conn: sqlite3.Connection, admin: sqlite3.Row, *, live_read: bool = True
+) -> dict[str, object]:
+    # When CollectorThread runs with active-viewer boost, live_read=False serves
+    # from the in-memory counter snapshot + read-only SQLite (0 forks, 0 write locks).
+    live_deltas: dict[int, tuple[int, int]] = {}
+    extra_srv_up = 0
+    extra_srv_down = 0
+    if live_read:
+        rt.collect_usage(conn, render=False, enforce_policy=False)
+        rows = rt.all_users(conn)
+        total_speed, speeds = rt.measure_speeds(rows)
+    else:
+        rows = rt.all_users(conn)
+        snap_counters, _snap_seen, _snap_fam, _snap_ok, _snap_at = telemetry.state.get_counter_snapshot()
+        totals_for_speed: dict[int, int] = {}
+        for row in rows:
+            uid = int(row["id"])
+            up = int(row["upload_bytes"])
+            down = int(row["download_bytes"])
+            cur = snap_counters.get(uid)
+            if cur is not None:
+                old_up = int(row["last_upload_counter"])
+                old_down = int(row["last_download_counter"])
+                dup = cur["up"] - old_up if cur["up"] >= old_up else cur["up"]
+                ddown = cur["down"] - old_down if cur["down"] >= old_down else cur["down"]
+                if dup > 0 or ddown > 0:
+                    live_deltas[uid] = (dup, ddown)
+                    extra_srv_up += dup
+                    extra_srv_down += ddown
+                    up += dup
+                    down += ddown
+            totals_for_speed[uid] = up + down
+        total_speed, speeds = telemetry.state.measure_speeds(totals_for_speed)
     monthly_quota = rt.server_monthly_quota(conn)
     srv_reset_day = rt.billing_reset_day(conn)
     today_str = rt.today_cn_str()
@@ -523,10 +573,37 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
             int(drow["daytime_ipv4_bytes"]),
         )
     server_up, server_down = rt.server_cycle_usage(conn)
-    total_up = server_up
-    total_down = server_down
+    total_up = server_up + extra_srv_up
+    total_down = server_down + extra_srv_down
     total_used = total_up + total_down
-    server_usage = (server_up, server_down)
+    server_usage = (total_up, total_down)
+    qos_prof = rt.qos_profile(conn)
+    user_payloads: list[dict[str, object]] = []
+    for row in rows:
+        uid = int(row["id"])
+        p = rt.web_user_payload(
+            row,
+            rows,
+            monthly_quota,
+            speeds.get(uid),
+            server_usage=server_usage,
+            cycle_info=rt.user_cycle_info(
+                conn, row, server_reset_day=srv_reset_day, today=today_date
+            ),
+            today_family=family_by_user.get(uid, (0, 0, 0)),
+            leak_alert_mb=leak_alert_mb,
+        )
+        if uid in live_deltas:
+            dup, ddown = live_deltas[uid]
+            p["upload_bytes"] = int(p["upload_bytes"]) + dup
+            p["download_bytes"] = int(p["download_bytes"]) + ddown
+            p["used_bytes"] = int(p["upload_bytes"]) + int(p["download_bytes"])
+            if int(p["quota_bytes"]):
+                p["remaining_bytes"] = max(int(p["quota_bytes"]) - int(p["used_bytes"]), 0)
+            if not p["uses_server_quota"] or not row["is_admin"]:
+                p["display_used_bytes"] = p["used_bytes"]
+                p["display_remaining_bytes"] = max(int(p["display_total_bytes"]) - int(p["used_bytes"]), 0)
+        user_payloads.append(p)
     return {
         "admin": admin["username"],
         "refreshed_at": rt.now_iso(),
@@ -542,8 +619,8 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
         "tc_supported": rt.tc_supported(),
         "qos_enabled": rt.qos_enabled(conn),
         "qos_total_mbps": rt.qos_total_mbps(conn),
-        "qos_profile": rt.qos_profile(conn),
-        "qos_weights": rt.qos_weights_for(rt.qos_profile(conn)),
+        "qos_profile": qos_prof,
+        "qos_weights": rt.qos_weights_for(qos_prof),
         "night_free": rt.night_free_status(conn),
         "totals": {
             "user_count": len(rows),
@@ -552,21 +629,7 @@ def web_users_payload(conn: sqlite3.Connection, admin: sqlite3.Row) -> dict[str,
             "used_bytes": total_used,
             "speed_bps": total_speed,
         },
-        "users": [
-            rt.web_user_payload(
-                row,
-                rows,
-                monthly_quota,
-                speeds.get(int(row["id"])),
-                server_usage=server_usage,
-                cycle_info=rt.user_cycle_info(
-                    conn, row, server_reset_day=srv_reset_day, today=today_date
-                ),
-                today_family=family_by_user.get(int(row["id"]), (0, 0, 0)),
-                leak_alert_mb=leak_alert_mb,
-            )
-            for row in rows
-        ],
+        "users": user_payloads,
     }
 
 __all__ = ['_speed_sample', '_cpu_sample', '_flush_counters_inner', 'flush_counter_deltas', 'collect_usage', 'measure_speeds', 'read_sing_box_status', 'read_cpu_percent', 'read_memory_info', 'read_disk_info', 'collector_health_payload', 'web_system_payload', 'web_history_payload', 'web_user_payload', 'web_users_payload']

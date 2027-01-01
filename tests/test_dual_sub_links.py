@@ -120,15 +120,15 @@ class TestDualSubscriptionLinks(unittest.TestCase):
             self.assertEqual(policy.user_allowed_modes(alice), ["normal"])
             self.assertTrue(auth.user_link(alice).endswith(f"/user/{token}/normal"))
             links = auth.user_links(alice)
-            self.assertTrue(links["campus"].endswith(f"/user/{token}/campus"))
+            self.assertEqual(links["campus"].endswith(f"/user/{token}/campus"), True)
             self.assertTrue(links["normal"].endswith(f"/user/{token}/normal"))
-            self.assertTrue(links["legacy"].endswith(f"/user/{token}/clash-campus-free"))
+            self.assertNotIn("legacy", links)
 
             payload = monitor.web_user_payload(alice, db.all_users(conn), policy.server_monthly_quota(conn))
             self.assertEqual(payload["subscription"], links["normal"])
             self.assertEqual(payload["subscription_campus"], links["campus"])
             self.assertEqual(payload["subscription_normal"], links["normal"])
-            self.assertEqual(payload["subscription_legacy"], links["legacy"])
+            self.assertNotIn("subscription_legacy", payload)
             self.assertEqual(payload["allowed_modes"], ["normal"])
 
             server = web.create_web_server(0, "127.0.0.1")
@@ -136,7 +136,7 @@ class TestDualSubscriptionLinks(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                # Only normal enabled -> /normal 200, /campus 403, legacy /clash-campus-free 403
+                # Only normal enabled -> /normal 200, /campus 403, legacy /clash-campus-free 404 (removed)
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal") as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
@@ -147,13 +147,17 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertNotIn("📊 本人状态", body)
                     self.assertNotIn("    type: direct", body)
 
-                for blocked in ("campus", "clash-campus-free"):
-                    with self.assertRaises(urllib.error.HTTPError) as ctx:
-                        urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/{blocked}")
-                    self.assertEqual(ctx.exception.code, 403)
-                    ctx.exception.close()
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/campus")
+                self.assertEqual(ctx.exception.code, 403)
+                ctx.exception.close()
 
-                # Enable BOTH modes via CLI -> /campus 200, /normal 200, legacy bridges to campus!
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free")
+                self.assertEqual(ctx.exception.code, 404)
+                ctx.exception.close()
+
+                # Enable BOTH modes via CLI -> /campus 200, /normal 200, legacy 404
                 with contextlib.redirect_stdout(io.StringIO()):
                     cli.cmd_mode(conn, argparse.Namespace(username="alice", modes="both"))
                 alice = db.get_user(conn, "alice")
@@ -171,21 +175,19 @@ class TestDualSubscriptionLinks(unittest.TestCase):
                     self.assertEqual(resp.status, 200)
                     self.assertIn("normal-proxy", resp.headers.get("Content-Disposition", ""))
 
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free") as resp:
-                    self.assertEqual(resp.status, 200)
-                    self.assertIn("campus-free", resp.headers.get("Content-Disposition", ""))
-                    body = resp.read().decode("utf-8")
-                    self.assertIn("🆓 免流节点", body)
-                    self.assertNotIn("📊 本人状态", body)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free")
+                self.assertEqual(ctx.exception.code, 404)
+                ctx.exception.close()
 
-                # Only campus enabled -> /campus & legacy 200, /normal 403
+                # Only campus enabled -> /campus 200, /normal 403, legacy 404
                 with contextlib.redirect_stdout(io.StringIO()):
                     cli.cmd_mode(conn, argparse.Namespace(username="alice", modes="campus"))
                 with self.assertRaises(urllib.error.HTTPError) as ctx:
                     urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/normal")
                 self.assertEqual(ctx.exception.code, 403)
                 ctx.exception.close()
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/clash-campus-free") as resp:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/user/{token}/campus") as resp:
                     self.assertEqual(resp.status, 200)
             finally:
                 server.shutdown()
@@ -239,12 +241,13 @@ class TestDualSubscriptionLinks(unittest.TestCase):
             self.assertEqual(policy.user_allowed_modes(u_c), ["campus"])
             self.assertEqual(policy.user_allowed_modes(u_n), ["normal"])
 
-    def test_nginx_route_allows_dual_links_and_legacy(self) -> None:
+    def test_nginx_route_allows_dual_links_only(self) -> None:
         core_sh = (PROJECT_ROOT / "install" / "02_core.sh").read_text(encoding="utf-8")
         self.assertIn(
-            'location ~ "^/user/[a-f0-9]{64}/(campus|normal|clash-campus-free|proxies|direct-rules)$"',
+            'location ~ "^/user/[a-f0-9]{64}/(campus|normal|proxies|direct-rules)$"',
             core_sh,
         )
+        self.assertNotIn("clash-campus-free", core_sh)
 
     def test_deprecated_sing_box_stub_and_migration_doc(self) -> None:
         import shutil

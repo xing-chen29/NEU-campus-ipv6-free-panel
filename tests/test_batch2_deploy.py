@@ -178,7 +178,7 @@ class TestBatch2Deploy(unittest.TestCase):
     def test_02_core_clash_and_proxies_templates_compatible_with_panel_clash(self) -> None:
         core_txt = (INSTALL_DIR / "02_core.sh").read_text(encoding="utf-8")
         tpl_match = re.search(
-            r'cat > "\$\{work_dir\}/subscribe/clash-campus-free" <<EOF\n(.*?)\nEOF',
+            r'cat > "\$\{work_dir\}/subscribe/base-template\.yaml" <<EOF\n(.*?)\nEOF',
             core_txt,
             re.DOTALL,
         )
@@ -265,7 +265,7 @@ class TestBatch2Deploy(unittest.TestCase):
                 (db.SUBSCRIBE_DIR / "proxies").write_text(
                     "proxies:\n" + hy2_line + tuic_line, encoding="utf-8"
                 )
-                (db.SUBSCRIBE_DIR / "clash-campus-free").write_text(clash_tpl, encoding="utf-8")
+                (db.SUBSCRIBE_DIR / "base-template.yaml").write_text(clash_tpl, encoding="utf-8")
 
                 lines = clash.base_proxy_lines()
                 self.assertEqual(len(lines), 2)
@@ -276,7 +276,7 @@ class TestBatch2Deploy(unittest.TestCase):
                     admin = db.get_user(conn, "admin")
                     bob = db.get_user(conn, "bob")
 
-                    admin_cfg = (db.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+                    admin_cfg = (db.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
                     admin_proxies = (db.USERS_DIR / admin["token"] / "proxies").read_text(encoding="utf-8")
                     bob_cfg = (db.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 

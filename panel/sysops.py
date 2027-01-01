@@ -84,8 +84,8 @@ def schedule_deferred_sing_box_reload(delay_seconds: float = 0.35) -> None:
         try:
             with rt.process_lock():
                 rt.reload_sing_box()
-        except Exception:
-            pass
+        except Exception as exc:
+            sys.stderr.write(f"[sb-user] deferred sing-box reload failed: {type(exc).__name__}: {exc}\n")
 
     with rt._reload_timer_lock:
         if rt._reload_timer is not None:
@@ -114,6 +114,15 @@ def apply_runtime(conn: sqlite3.Connection, removed_ports: list[int] | None = No
     rt.render_subscriptions(conn)
     rt.validate_and_reload()
     udp_ports, tcp_ports = rt.active_firewall_ports(conn)
+    from . import netops as _netops_mod
+    if (
+        not rt.DRY_RUN
+        and _netops_mod._run_is_unmocked()
+        and rt.command_exists("iptables-restore")
+        and rt.qos_enabled(conn)
+    ):
+        if _netops_mod.apply_firewall_batch(conn, udp_ports, tcp_ports=tcp_ports, flush_counters=True):
+            return
     rt.sync_firewall_allow_rules(udp_ports, tcp_ports=tcp_ports)
     rt.sync_counter_rules(conn)
     rt.sync_qos_and_tc_limits(conn)
@@ -389,8 +398,8 @@ def export_backup_archive(output_path: str | Path | None = None) -> dict[str, ob
         with tarfile.open(dest, "w:gz") as tar:
             if rt.DB_PATH.is_file():
                 snap_db = tmp_path / "users.db"
-                src_conn = sqlite3.connect(str(rt.DB_PATH))
-                dst_conn = sqlite3.connect(str(snap_db))
+                src_conn = sqlite3.connect(str(rt.DB_PATH), timeout=30)
+                dst_conn = sqlite3.connect(str(snap_db), timeout=30)
                 try:
                     src_conn.backup(dst_conn)
                 finally:

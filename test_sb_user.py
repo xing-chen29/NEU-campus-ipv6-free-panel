@@ -148,7 +148,7 @@ rules:
         self.assertIn("trap rollback_on_failure EXIT", install_sh)
 
         self.assertIn(
-            'location ~ "^/user/[a-f0-9]{64}/(campus|normal|clash-campus-free|proxies|direct-rules)$"',
+            'location ~ "^/user/[a-f0-9]{64}/(campus|normal|proxies|direct-rules)$"',
             core_sh,
         )
         self.assertIn(
@@ -281,8 +281,8 @@ rules:
 
             admin_proxies = (sb_user.USERS_DIR / users[0]["token"] / "proxies").read_text(encoding="utf-8")
             alice_proxies = (sb_user.USERS_DIR / users[1]["token"] / "proxies").read_text(encoding="utf-8")
-            admin_config = (sb_user.USERS_DIR / users[0]["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            alice_config = (sb_user.USERS_DIR / users[1]["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            admin_config = (sb_user.USERS_DIR / users[0]["token"] / "campus").read_text(encoding="utf-8")
+            alice_config = (sb_user.USERS_DIR / users[1]["token"] / "campus").read_text(encoding="utf-8")
             self.assertNotIn("总计", admin_proxies)
             self.assertNotIn("⚠️超额 alice", admin_proxies)
             self.assertNotIn("⚠️超额 alice", alice_proxies)
@@ -584,12 +584,12 @@ rules:
             self.assertFalse(alice_payload["uses_server_quota"])
             self.assertEqual(alice_payload["display_total_bytes"], 10 * sb_user.GIB)
 
-            with request(f"/user/{admin_token}/clash-campus-free") as response:
+            with request(f"/user/{admin_token}/campus") as response:
                 self.assertEqual(
                     response.headers["Subscription-Userinfo"],
                     f"upload=0; download=0; total={4 * sb_user.TIB}",
                 )
-            with request(f"/user/{alice_token}/clash-campus-free") as response:
+            with request(f"/user/{alice_token}/campus") as response:
                 self.assertEqual(
                     response.headers["Subscription-Userinfo"],
                     f"upload=0; download=0; total={10 * sb_user.GIB}",
@@ -646,7 +646,7 @@ rules:
                 self.assertEqual(bob["enabled"], 0)
 
             with self.assertRaises(urllib.error.HTTPError) as disabled_subscription:
-                request(f"/user/{bob_token}/clash-campus-free")
+                request(f"/user/{bob_token}/campus")
             self.assertEqual(disabled_subscription.exception.code, 403)
             disabled_subscription.exception.close()
 
@@ -659,7 +659,7 @@ rules:
                 self.assertEqual(response.status, 201)
             with contextlib.closing(sb_user.connect()) as conn:
                 shared_token = sb_user.get_user(conn, "shared")["token"]
-            with request(f"/user/{shared_token}/clash-campus-free") as response:
+            with request(f"/user/{shared_token}/campus") as response:
                 self.assertEqual(
                     response.headers["Subscription-Userinfo"],
                     f"upload=0; download=0; total={5 * sb_user.TIB}",
@@ -675,10 +675,10 @@ rules:
             # Verify non-admin unlimited user in normal mode also sees only own usage in YAML & header
             with contextlib.closing(sb_user.connect()) as conn:
                 conn.execute("UPDATE users SET upload_bytes=?, download_bytes=? WHERE username='admin'", (20 * sb_user.GIB, 80 * sb_user.GIB))
-                conn.execute("UPDATE users SET upload_bytes=?, download_bytes=?, sub_mode='normal' WHERE username='shared'", (1 * sb_user.GIB, 3 * sb_user.GIB))
+                conn.execute("UPDATE users SET upload_bytes=?, download_bytes=?, sub_mode='normal', allowed_modes='[\"normal\"]' WHERE username='shared'", (1 * sb_user.GIB, 3 * sb_user.GIB))
                 conn.commit()
                 sb_user.render_subscriptions(conn)
-            with request(f"/user/{shared_token}/clash-campus-free") as response:
+            with request(f"/user/{shared_token}/normal") as response:
                 self.assertEqual(
                     response.headers["Subscription-Userinfo"],
                     f"upload={1 * sb_user.GIB}; download={3 * sb_user.GIB}; total={5 * sb_user.TIB}",
@@ -988,7 +988,7 @@ rules:
             sb_user.render_subscriptions(conn)
             admin = sb_user.get_user(conn, "admin")
             norm = sb_user.get_user(conn, "norm")
-            campus_cfg = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            campus_cfg = (sb_user.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
             normal_cfg = (sb_user.USERS_DIR / norm["token"] / "normal").read_text(encoding="utf-8")
 
             self.assertEqual(campus_cfg.count("name: 💬 QQ/微信分流"), 1)
@@ -1177,11 +1177,11 @@ rules:
 
             # Old token is immediately rejected, new token works with expire header
             with self.assertRaises(urllib.error.HTTPError) as old_sub:
-                request(f"/user/{old_token}/clash-campus-free")
+                request(f"/user/{old_token}/campus")
             self.assertEqual(old_sub.exception.code, 403)
             old_sub.exception.close()
 
-            with request(f"/user/{rm_after['token']}/clash-campus-free") as resp:
+            with request(f"/user/{rm_after['token']}/campus") as resp:
                 self.assertEqual(resp.status, 200)
                 expected_ts = sb_user.expires_at_unix_ts(future_day)
                 self.assertIn(f"; expire={expected_ts}", resp.headers["Subscription-Userinfo"])
@@ -1213,7 +1213,7 @@ rules:
                 self.assertIn("MATCH,🚀 节点选择", body_normal)
 
             with self.assertRaises(urllib.error.HTTPError) as ctx:
-                request(f"/user/{rm_after['token']}/clash-campus-free")
+                request(f"/user/{rm_after['token']}/campus")
             self.assertEqual(ctx.exception.code, 403)
             ctx.exception.close()
         finally:
@@ -1356,7 +1356,7 @@ rules:
             sb_user.render_subscriptions(conn)
             for uname in ("admin", "norm"):
                 u = sb_user.get_user(conn, uname)
-                cfg = (sb_user.USERS_DIR / u["token"] / "clash-campus-free").read_text(encoding="utf-8")
+                cfg = (sb_user.USERS_DIR / u["token"] / "campus").read_text(encoding="utf-8")
                 self.assertNotIn("custom-direct:", cfg)
                 self.assertNotIn("RULE-SET,custom-direct,DIRECT", cfg)
                 self.assertEqual(cfg.count("  - DOMAIN-SUFFIX,cnki.net,DIRECT"), 1)
@@ -1446,7 +1446,7 @@ rules:
             self.assertIn("cn_papers", updated_dr["enabled_groups"])
 
             # Verify PUT api/direct-rules immediately re-rendered user subscriptions with inlined rules
-            alice_cfg_after_put = (sb_user.USERS_DIR / alice_token / "clash-campus-free").read_text(encoding="utf-8")
+            alice_cfg_after_put = (sb_user.USERS_DIR / alice_token / "campus").read_text(encoding="utf-8")
             self.assertIn("  - DOMAIN-SUFFIX,cnki.net,DIRECT", alice_cfg_after_put)
             self.assertIn("  - DOMAIN-SUFFIX,edu.cn,DIRECT", alice_cfg_after_put)
             self.assertNotIn("custom-direct:", alice_cfg_after_put)
@@ -1463,7 +1463,7 @@ rules:
             self.assertEqual(patch_res["direct_rule_groups"], ["cn_papers", "custom"])
 
             # Verify PATCH api/users/alice/direct-rules immediately updated alice's subscription
-            alice_cfg_after_patch = (sb_user.USERS_DIR / alice_token / "clash-campus-free").read_text(encoding="utf-8")
+            alice_cfg_after_patch = (sb_user.USERS_DIR / alice_token / "campus").read_text(encoding="utf-8")
             self.assertIn("  - DOMAIN-SUFFIX,cnki.net,DIRECT", alice_cfg_after_patch)
             self.assertIn("  - DOMAIN-SUFFIX,neu.edu.cn,DIRECT", alice_cfg_after_patch)
             self.assertNotIn("  - DOMAIN-SUFFIX,edu.cn,DIRECT", alice_cfg_after_patch)
@@ -2057,14 +2057,14 @@ rules:
                 self.assertTrue(any(c[:3] == ["tc", "qdisc", "add"] and "default" in c and "99" in c for c in recorded))
                 self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:1" in c and "500mbit" in c for c in recorded))
                 self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:99" in c and "prio" in c and "0" in c for c in recorded))
-                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:10" in c and "prio" in c and "225mbit" in c for c in recorded))
-                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:20" in c and "prio" in c and "175mbit" in c for c in recorded))
-                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:30" in c and "prio" in c and "100mbit" in c for c in recorded))
-                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:100" in c and "200mbit" in c for c in recorded))
-                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:200" in c and "60mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:10" in c and "prio" in c and "202mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:20" in c and "prio" in c and "157mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:30" in c and "prio" in c and "91mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:1000" in c and "200mbit" in c for c in recorded))
+                self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:2000" in c and "60mbit" in c for c in recorded))
                 self.assertGreaterEqual(sum(1 for c in recorded if c[:3] == ["tc", "qdisc", "add"] and "fq_codel" in c), 3)
                 # Both Hy2 and TUIC ports must be marked for admin, vip, and standard
-                for row_u, mark_hex in ((admin_row, "0x2000"), (vip_row, "0x2100"), (std_row, "0x2200")):
+                for row_u, mark_hex in ((admin_row, "0x10000"), (vip_row, "0x20000"), (std_row, "0x30000")):
                     self.assertTrue(
                         any(c[0] == "iptables" and str(row_u["port"]) in c and mark_hex in c for c in recorded)
                     )
@@ -2153,9 +2153,9 @@ rules:
                 sb_user.DRY_RUN = orig_dry
                 sb_user.command_exists = orig_exists
                 sb_user.run = orig_run
-            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:10" in c and "300mbit" in c for c in recorded_af))
-            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:20" in c and "125mbit" in c for c in recorded_af))
-            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:30" in c and "75mbit" in c for c in recorded_af))
+            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:10" in c and "270mbit" in c for c in recorded_af))
+            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:20" in c and "112mbit" in c for c in recorded_af))
+            self.assertTrue(any(c[:3] == ["tc", "class", "add"] and "1:30" in c and "68mbit" in c for c in recorded_af))
 
             # Invalid qos_profile rejected with 400
             for bad_profile in ("turbo", "", 123, None):
@@ -2303,7 +2303,7 @@ rules:
             sb_user.render_subscriptions(conn)
             alice = sb_user.get_user(conn, "alice")
             bob = sb_user.get_user(conn, "bob")
-            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "campus").read_text(encoding="utf-8")
             bob_cfg = (sb_user.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
             self.assertEqual(alice_cfg.count("night-cn-direct:"), 1)
@@ -2486,7 +2486,7 @@ rules:
             sb_user.render_subscriptions(conn)
             admin = sb_user.get_user(conn, "admin")
             alice = sb_user.get_user(conn, "alice")
-            cfg_off = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            cfg_off = (sb_user.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
             self.assertNotIn("2607:f130:0:14d::ee5a:5f70/128", cfg_off)
 
             # Turn on direct_ips globally, exclude direct_ips for alice -> only admin gets IP rules
@@ -2509,8 +2509,8 @@ rules:
 
             admin = sb_user.get_user(conn, "admin")
             alice = sb_user.get_user(conn, "alice")
-            admin_cfg = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            admin_cfg = (sb_user.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
+            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "campus").read_text(encoding="utf-8")
 
             self.assertEqual(admin_cfg.count("  - IP-CIDR6,2607:f130:0:14d::ee5a:5f70/128,DIRECT,no-resolve"), 1)
             self.assertEqual(admin_cfg.count("  - IP-CIDR,202.118.0.0/19,DIRECT,no-resolve"), 1)
@@ -2541,7 +2541,7 @@ rules:
             self.assertNotIn("cn_ipv6", api0["enabled_groups"])
             sb_user.render_subscriptions(conn)
             admin = sb_user.get_user(conn, "admin")
-            cfg_off = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            cfg_off = (sb_user.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
             self.assertNotIn("🆓 纯IPv6直连", cfg_off)
             self.assertNotIn("6️⃣ 国内IPv6直连", cfg_off)
 
@@ -2564,8 +2564,8 @@ rules:
             admin = sb_user.get_user(conn, "admin")
             alice = sb_user.get_user(conn, "alice")
             bob = sb_user.get_user(conn, "bob")
-            admin_cfg = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
-            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            admin_cfg = (sb_user.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
+            alice_cfg = (sb_user.USERS_DIR / alice["token"] / "campus").read_text(encoding="utf-8")
             bob_cfg = (sb_user.USERS_DIR / bob["token"] / "normal").read_text(encoding="utf-8")
 
             # Admin (campus mode, cn_ipv6 checked): gets IPv6-only direct outbound, select group, and rules below night-cn-direct
@@ -2606,7 +2606,7 @@ rules:
                 "custom_entries": [],
             })
             sb_user.render_subscriptions(conn)
-            admin_cfg_off2 = (sb_user.USERS_DIR / admin["token"] / "clash-campus-free").read_text(encoding="utf-8")
+            admin_cfg_off2 = (sb_user.USERS_DIR / admin["token"] / "campus").read_text(encoding="utf-8")
             self.assertNotIn("🆓 纯IPv6直连", admin_cfg_off2)
             self.assertNotIn("6️⃣ 国内IPv6直连", admin_cfg_off2)
 

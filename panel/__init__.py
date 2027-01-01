@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from . import (
     _runtime,
+    telemetry,
     db,
     policy,
     rules,
@@ -13,6 +14,7 @@ from . import (
     monitor,
     sysops,
     auth,
+    services,
     web,
     tui,
     menu,
@@ -20,6 +22,6 @@ from . import (
 )
 
 __all__ = [
-    "db", "policy", "rules", "clash", "netops",
-    "monitor", "sysops", "auth", "web", "tui", "menu", "cli",
+    "telemetry", "db", "policy", "rules", "clash", "netops",
+    "monitor", "sysops", "auth", "services", "web", "tui", "menu", "cli",
 ]

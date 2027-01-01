@@ -19,14 +19,16 @@
   - `netops.py`（Hy2/TUIC入站渲染、BT屏蔽路由`05_sbuser_bt_block_route.json`、`SB_USER_ALLOW`双栈防链顺序、计数器与3级QoS `tc`）
   - `monitor.py`（`collect_usage`、实时网速、`sing-box`/CPU/内存/磁盘、`collector_health_payload`与30天历史）
   - `sysops.py`（服务控制、`journalctl`日志、`systemd-run`防断SSH重载、一键体检、SQLite备份导出、`sing-box`内核备份回滚）
-  - `auth.py`（5分钟一次性登录令牌与30天`HttpOnly`会话、`/campus`/`/normal`/`/clash-campus-free`双模式链接）
+  - `telemetry.py`（线程安全遥测状态、`RLock`快照、旧测试访问栈字典绑定、活跃浏览者加速状态）
+  - `services.py`（事务级业务用例、`update_server_settings()`单次原子提交，解耦`web.py`/`cli.py`与SQL）
+  - `auth.py`（5分钟一次性登录令牌与30天`HttpOnly`会话的SHA-256存储、`/campus`/`/normal`双模式链接，已移除外部`/clash-campus-free`路由）
   - `web.py`（`AdminWebHandler`、`/admin/static/*`静态资源与CSP、内置`CollectorThread`后台采样/落盘线程）
   - `cli.py`（`sb-user` CLI子命令解析、`menu`/`health`/`backup`与`--json`输出）
   - `tui.py`、`menu.py`（零依赖终端ANSI表格与交互式管理员控制台`sb-user menu`）
-- `web/`：模块化管理控制台（`index.html`、`css/{theme,layout,components}.css`、`js/{api,charts,datepicker,main,rules,settings,users}.js`）。
+- `web/`：模块化管理控制台（`index.html`、`css/{theme,layout,components}.css`、`js/{api,charts,datepicker,icons,main,rules,settings,theme-init,users,utils}.js`）。
 - `install.sh` + `install/{01_env,02_core,03_panel}.sh`：纯新装VPS一键安装与卸载脚本（含sysctl BBR/QUIC调优、独立`sb-user-nginx.service`、`sing-box.service`、`sb-user-web.service`与`/usr/local/bin/sb`）。
 - `.github/workflows/release.yml`：CI静态/单测/真机`sing-box check`流水线及`v*`标签Release自动打包发布。
-- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web,test_phase1_admin_ops,test_dual_sub_links}.py`：完整单元测试套件（共**71项**：`tests/` 39 + `test_sb_user.py` 32）。
+- `test_sb_user.py` + `tests/{__init__,test_batch1_panel,test_batch2_deploy,test_batch3_web,test_phase1_admin_ops,test_phase1_fixes,test_phase3_perf,test_dual_sub_links,test_anti_leak_hardening,test_per_user_reset}.py`：完整单元测试套件（共**101项**；Windows本地`99/101`通过，2项为既有CRLF检出断言差异）。
 - `neu-library-direct-rules.csv`：84条东北大学图书馆公开学术数据库eTLD+1直连规则（UTF-8 BOM，可直接在控制台一键导入）。
 - `README.md` / `CHANGELOG.md` / `LICENSE` / `NOTICE`：部署教程、变更日志与GPL-3.0合规声明。
 

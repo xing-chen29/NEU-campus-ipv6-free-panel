@@ -340,12 +340,12 @@ def parse_user_direct_rule_groups(raw: object) -> list[str]:
         try:
             parsed = json.loads(raw)
         except json.JSONDecodeError:
-            return list(rt.DIRECT_RULE_GROUP_IDS)
+            return []
         if not isinstance(parsed, list):
-            return list(rt.DIRECT_RULE_GROUP_IDS)
+            return []
         items = parsed
     else:
-        return list(rt.DIRECT_RULE_GROUP_IDS)
+        return []
     allowed = {item for item in items if isinstance(item, str) and item in rt.DIRECT_RULE_GROUP_IDS}
     return [gid for gid in rt.DIRECT_RULE_GROUP_IDS if gid in allowed]
 
@@ -381,14 +381,27 @@ def load_direct_rules_config(conn: sqlite3.Connection) -> dict[str, object]:
         enabled_groups = ["custom"]
     raw_disabled = raw.get("disabled_domains", [])
     disabled_domains: list[str] = []
+    remote_preset_map = {
+        str(item["domain"]).lower(): str(item["domain"])
+        for item in rt.DIRECT_RULE_PRESETS.get(rt.REMOTE_APPS_GROUP_ID, {}).get("domains", [])
+    }
     if isinstance(raw_disabled, list):
         seen_disabled: set[str] = set()
         for item in raw_disabled:
             if isinstance(item, str):
-                try:
-                    dom = rt.normalize_direct_domain(item)
-                except ManagerError:
+                stripped = item.strip()
+                if not stripped:
                     continue
+                if stripped.lower() in remote_preset_map:
+                    dom = remote_preset_map[stripped.lower()]
+                else:
+                    try:
+                        dom = rt.normalize_process_name(stripped) if rt.PROCESS_NAME_RE.fullmatch(stripped) and "." not in stripped else rt.normalize_direct_domain(stripped)
+                    except ManagerError:
+                        try:
+                            dom = rt.normalize_process_name(stripped)
+                        except ManagerError:
+                            continue
                 if dom not in seen_disabled:
                     seen_disabled.add(dom)
                     disabled_domains.append(dom)
@@ -452,6 +465,24 @@ def _is_public_ip(ip_str: str) -> bool:
     )
 
 
+_SHARED_SSL_CTX_LOCK = threading.Lock()
+_SHARED_SSL_CTX: ssl.SSLContext | None = None
+_DOH_MAX_BYTES = 65536
+
+
+def _get_shared_ssl_ctx() -> ssl.SSLContext:
+    global _SHARED_SSL_CTX
+    with _SHARED_SSL_CTX_LOCK:
+        if _SHARED_SSL_CTX is None:
+            _SHARED_SSL_CTX = ssl.create_default_context()
+        return _SHARED_SSL_CTX
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, "Redirect blocked", headers, fp)
+
+
 def _probe_host_tcp_tls(
     host: str, timeout: float = 2.5, *, ipv6_only: bool = False
 ) -> tuple[bool, int | None, str]:
@@ -478,7 +509,7 @@ def _probe_host_tcp_tls(
     if not targets:
         return False, None, "无公网IPv6地址" if ipv6_only else "已拦截非公网 IP"
 
-    ssl_ctx = ssl.create_default_context()
+    ssl_ctx = _get_shared_ssl_ctx()
     last_err = "连接超时或被拒绝"
     for port, use_tls in ((443, True), (80, False)):
         for family, ip_str in targets[:2]:
@@ -496,7 +527,7 @@ def _probe_host_tcp_tls(
             except ssl.SSLError:
                 # TLS reached the peer server even if cert differs on apex domain
                 elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
-                return True, elapsed_ms, ""
+                return True, elapsed_ms, "证书异常但可连通"
             except OSError:
                 last_err = "连接超时或被拒绝"
             finally:
@@ -517,8 +548,12 @@ def _probe_cn_ipv6_doh(host: str, timeout: float = 3.0) -> tuple[bool, int | Non
     t0 = time.monotonic()
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "sb-user/1.1"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(req, timeout=timeout) as resp:
+            raw_body = resp.read(_DOH_MAX_BYTES + 1)
+            if len(raw_body) > _DOH_MAX_BYTES:
+                return False, None, "DoH响应超出限制"
+            data = json.loads(raw_body.decode("utf-8"))
         elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
         answers = data.get("Answer") if isinstance(data, dict) else None
         v6_ips = [
@@ -675,8 +710,17 @@ def save_direct_rules_config(
     if not isinstance(raw_disabled, list):
         raise ManagerError("disabled_domains 必须是域名数组。")
     disabled_set: set[str] = set()
+    remote_preset_map = {
+        str(item["domain"]).lower(): str(item["domain"])
+        for item in rt.DIRECT_RULE_PRESETS.get(rt.REMOTE_APPS_GROUP_ID, {}).get("domains", [])
+    }
     for item in raw_disabled:
-        disabled_set.add(rt.normalize_direct_domain(item))
+        if isinstance(item, str) and item.strip().lower() in remote_preset_map:
+            disabled_set.add(remote_preset_map[item.strip().lower()])
+        elif isinstance(item, str) and rt.PROCESS_NAME_RE.fullmatch(item.strip()) and item.strip().lower().endswith(".exe"):
+            disabled_set.add(rt.normalize_process_name(item))
+        else:
+            disabled_set.add(rt.normalize_direct_domain(item))
     disabled_domains = sorted(disabled_set)
 
     raw_custom = data.get("custom_entries", [])
@@ -897,7 +941,10 @@ def render_user_auto_pool_proxies_yaml(
         v6_lines = [
             line for line in raw_lines if ":" in (rt.extract_proxy_server_ip(line) or "")
         ]
-        chosen = v6_lines if v6_lines else raw_lines
+        # Fail closed in daytime campus mode: never leak IPv4 proxy nodes when no IPv6 node exists.
+        chosen = v6_lines
+    if not chosen:
+        return "proxies: []\n"
     return "proxies:\n" + "\n".join(chosen) + "\n"
 
 __all__ = ['DIRECT_RULES_META_KEY', 'DIRECT_IP_GROUP_ID', 'DIRECT_CN_IPV6_GROUP_ID', 'REMOTE_APPS_GROUP_ID', 'DIRECT_RULE_GROUP_IDS', 'DEFAULT_USER_DIRECT_RULE_GROUPS_JSON', 'DEFAULT_GLOBAL_DIRECT_RULES', 'DIRECT_RULE_PRESETS', 'CN_IPV6_PROBE_HOSTS', 'CN_IPV6_DOH_ECS', 'NEU_CAMPUS_BUILTIN_RULES', 'MULTI_PART_PUBLIC_SUFFIXES', 'DOMAIN_LABEL_RE', 'PROCESS_NAME_RE', 'DIRECT_CHECK_MAX_DOMAINS', 'normalize_direct_domain', 'normalize_direct_ip', 'normalize_process_name', 'normalize_direct_rule_value', 'normalize_direct_entry_mode', 'format_direct_ip_rule', 'parse_user_direct_rule_groups', 'validate_direct_rule_groups_input', 'load_direct_rules_config', '_is_public_ip', '_probe_host_tcp_tls', '_probe_cn_ipv6_doh', 'check_direct_domain', 'check_direct_domains', 'direct_rules_api_payload', 'save_direct_rules_config', 'user_effective_direct_domains', 'user_effective_process_rules', 'user_effective_cn_ipv6_domains', 'user_effective_direct_ips', 'render_user_direct_rules_yaml', 'render_user_night_cn_rules_yaml', 'render_user_auto_pool_proxies_yaml']

@@ -65,7 +65,6 @@ function renderSubLinkCards(container, info) {
   const normalOn = modes.includes('normal');
   const campusUrl = info.subscription_campus || '';
   const normalUrl = info.subscription_normal || '';
-  const legacyUrl = info.subscription_legacy || '';
   const card = (title, badgeHtml, url, isOff, copyLabel) => `
     <div class="sub-link-card${isOff ? ' is-off' : ''}">
       <div class="sub-link-head">
@@ -93,21 +92,14 @@ function renderSubLinkCards(container, info) {
       '科学上网订阅已复制'
     ));
   }
-  if (legacyUrl) {
-    rows.push(card(
-      '旧版免流 /clash-campus-free',
-      campusOn ? '<span class="badge accent">桥接免流</span>' : '<span class="badge">未启用</span>',
-      legacyUrl,
-      !campusOn,
-      '旧版免流链接已复制'
-    ));
-  }
   container.innerHTML = rows.join('');
 }
 
+import { iconSvg } from './icons.js';
+
 function priorityBadgeHtml(user) {
   if (user.priority === 'vip') {
-    return '<span class="badge prio-vip" title="高级优先级（prio 1）">⚡</span>';
+    return `<span class="badge prio-vip" title="高级优先级">${iconSvg('bolt', 12)}</span>`;
   }
   return '';
 }
@@ -179,29 +171,31 @@ function quotaParts(user) {
 
 export function updateNetBadge(container, user) {
   const el = container.querySelector('[data-field="net-badge"]');
-  if (!el) return;
-  const stack = user.access_stack || 'idle';
-  const last = user.last_access_stack || '';
-  const key = `${stack}:${last}`;
-  if (el.dataset.netKey === key) return;
-  el.dataset.netKey = key;
-  if (stack === 'ipv6') {
-    el.className = 'net-badge net-v6';
-    el.textContent = 'IPv6';
-    el.title = '当前通过 IPv6 接入';
-  } else if (stack === 'ipv4') {
-    el.className = 'net-badge net-v4';
-    el.textContent = 'IPv4';
-    el.title = '当前通过 IPv4 接入';
-  } else if (stack === 'dual') {
-    el.className = 'net-badge net-dual';
-    el.textContent = '双栈 v4+v6';
-    el.title = '当前同时存在 IPv4 与 IPv6 流量';
-  } else {
-    const lastMap = { ipv6: 'IPv6', ipv4: 'IPv4', dual: '双栈' };
-    el.className = 'net-badge net-idle';
-    el.textContent = '空闲';
-    el.title = `超过 60 秒无流量 · 上次接入：${lastMap[last] || '暂无记录'}`;
+  if (el) {
+    const stack = user.access_stack || 'idle';
+    const last = user.last_access_stack || '';
+    const key = `${stack}:${last}`;
+    if (el.dataset.netKey !== key) {
+      el.dataset.netKey = key;
+      if (stack === 'ipv6') {
+        el.className = 'net-badge net-v6';
+        el.textContent = 'IPv6';
+        el.title = '当前通过 IPv6 接入';
+      } else if (stack === 'ipv4') {
+        el.className = 'net-badge net-v4';
+        el.textContent = 'IPv4';
+        el.title = '当前通过 IPv4 接入';
+      } else if (stack === 'dual') {
+        el.className = 'net-badge net-dual';
+        el.textContent = '双栈 v4+v6';
+        el.title = '当前同时存在 IPv4 与 IPv6 流量';
+      } else {
+        const lastMap = { ipv6: 'IPv6', ipv4: 'IPv4', dual: '双栈' };
+        el.className = 'net-badge net-idle';
+        el.textContent = '空闲';
+        el.title = `超过 60 秒无流量 · 上次接入：${lastMap[last] || '暂无记录'}`;
+      }
+    }
   }
   const v4El = container.querySelector('[data-field="v4-ratio-badge"]');
   if (v4El) {
@@ -216,15 +210,18 @@ export function updateNetBadge(container, user) {
       v4El.dataset.v4Key = v4Key;
       if (isLeak) {
         v4El.className = 'badge danger';
-        v4El.style.display = 'inline-flex';
-        v4El.textContent = `⚠ 白天IPv4 ${formatBytes(tDtV4)}`;
+        v4El.hidden = false;
+        v4El.style.display = '';
+        v4El.textContent = `白天IPv4 ${formatBytes(tDtV4)}`;
         v4El.title = `今日IPv4：${formatBytes(tV4)}（占${ratio}%）· 今日IPv6：${formatBytes(tV6)}${leakAt ? ` · 最近触发：${leakAt}` : ''}`;
       } else if (tV4 > 0 || tV6 > 0) {
         v4El.className = 'badge';
-        v4El.style.display = 'inline-flex';
+        v4El.hidden = false;
+        v4El.style.display = '';
         v4El.textContent = `v4占比${ratio}%`;
         v4El.title = `今日IPv4：${formatBytes(tV4)}（白天计费时段：${formatBytes(tDtV4)}）· 今日IPv6：${formatBytes(tV6)}`;
       } else {
+        v4El.hidden = true;
         v4El.style.display = 'none';
       }
     }
@@ -368,7 +365,7 @@ export function renderUsers() {
         <div class="u-badges">
           <span class="net-badge net-idle" data-field="net-badge">空闲</span>
           <span class="badge" data-field="v4-ratio-badge" style="display:none"></span>
-          <span class="badge prio-admin" title="最高优先级（prio 0）">👑</span>
+          <span class="badge prio-admin" title="最高优先级">${iconSvg('crown', 12)}</span>
           ${modeBadgeHtml(adminUser)}
         </div>
       </div>
@@ -534,14 +531,16 @@ function fillAllUserNodes() {
   const adminZone = $('#admin-zone');
   const cardsBox = $('#cards-box');
   const tableBody = $('#table-body');
+  const showCards = state.viewMode !== 'table';
   state.users.forEach(u => {
     const escName = CSS.escape(u.username);
     if (u.is_admin) {
       const adminCard = adminZone.querySelector(`[data-admin-user="${escName}"]`);
       if (adminCard) fillUserNode(adminCard, u);
-    } else {
+    } else if (showCards) {
       const card = cardsBox.querySelector(`[data-card-user="${escName}"]`);
       if (card) fillUserNode(card, u);
+    } else {
       const row = tableBody.querySelector(`[data-row-user="${escName}"]`);
       if (row) fillUserNode(row, u);
     }
@@ -588,7 +587,8 @@ export function render(data) {
   }
   ringEl.setAttribute('class', `donut-arc${srvPct >= 100 ? ' danger' : srvPct >= 80 ? ' warn' : ''}`);
 
-  $('#server-quota-pct').textContent = `${srvPct.toFixed(1)}%`;
+  const srvPctRaw = srvTotal > 0 ? (srvUsed / srvTotal) * 100 : 0;
+  $('#server-quota-pct').textContent = `${srvPctRaw.toFixed(1)}%`;
   $('#server-quota').textContent = formatBytes(srvTotal);
   $('#total-used').textContent = formatBytes(srvUsed);
   $('#server-updown').textContent = `${formatBytes(totals.upload_bytes)} / ${formatBytes(totals.download_bytes)}`;
@@ -622,15 +622,29 @@ export function render(data) {
   }
 }
 
+let _pollFailCount = 0;
+
 export async function load(showError = true) {
   if (state.loading) return;
   state.loading = true;
   try {
     const data = await request('/users');
+    _pollFailCount = 0;
+    const dot = $('#conn-dot');
+    if (dot) dot.classList.remove('is-error');
     setError('');
     render(data);
   } catch (err) {
-    if (showError) setError(err.message);
+    _pollFailCount += 1;
+    const dot = $('#conn-dot');
+    if (dot && (err.status === 401 || err.status === 403 || _pollFailCount >= 2)) {
+      dot.classList.add('is-error');
+    }
+    if (err.status === 401 || err.status === 403) {
+      setError('登录已失效，请在服务器运行 sb-user login-url 重新获取一次性登录链接。');
+    } else if (showError || _pollFailCount >= 3) {
+      setError(`与服务器断开连接（已连续失败${_pollFailCount}次）：${err.message}`);
+    }
   } finally {
     state.loading = false;
   }
@@ -644,6 +658,7 @@ export function setViewMode(mode) {
   if (tableBox) tableBox.style.display = mode === 'table' ? 'block' : 'none';
   $('#mode-card').classList.toggle('active', mode === 'card');
   $('#mode-table').classList.toggle('active', mode === 'table');
+  fillAllUserNodes();
 }
 
 export function openDrawer(user) {
@@ -943,10 +958,6 @@ export function initUsers() {
         }
       }
     );
-  });
-
-  $('#reset-result-copy-btn').addEventListener('click', () => {
-    if (state.resetResultUrl) copyText(state.resetResultUrl, '新订阅地址已复制');
   });
 
   $('#d-delete-btn').addEventListener('click', () => {

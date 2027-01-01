@@ -39,7 +39,7 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import _runtime
+from . import _runtime, services
 from ._runtime import rt
 from .db import ManagerError, WebRequestError
 from .db import WEB_PORT
@@ -76,73 +76,20 @@ def cmd_init(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
 
 
 def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
-    if not rt.USERNAME_RE.fullmatch(args.username):
-        raise ManagerError("用户名只能包含字母、数字、下划线和连字符，长度 1-32。")
-    rt.collect_usage(conn)
-    is_admin = 1 if conn.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0 else 0
-    note = rt.parse_note(getattr(args, "note", ""))
-    if is_admin and not note:
-        note = "管理员"
-    expires_at = "" if is_admin else rt.parse_expires_at(getattr(args, "expires_at", ""))
-    raw_allowed = getattr(args, "allowed_modes", None)
-    if raw_allowed is not None:
-        allowed_modes = rt.parse_allowed_modes(raw_allowed)
-        req_sub = getattr(args, "sub_mode", None)
-        sub_mode = req_sub if req_sub in allowed_modes else allowed_modes[0]
-    else:
-        sub_mode = rt.parse_sub_mode(getattr(args, "sub_mode", "campus"))
-        allowed_modes = [sub_mode]
-    allowed_modes_str = rt.format_allowed_modes(allowed_modes)
-    if is_admin:
-        priority = "admin"
-        assigned_ips: list[str] = []
-        down_mbps = 0
-        up_mbps = 0
-    else:
-        priority = rt.parse_priority(getattr(args, "priority", "standard"), is_admin=False)
-        assigned_ips = rt.parse_assigned_ips(
-            getattr(args, "assigned_ips", []),
-            validate_available=bool(getattr(args, "validate_assigned_ips", False)),
-        )
-        down_mbps = rt.parse_speed_mbps(getattr(args, "down_mbps", 0), "下载上限")
-        up_mbps = rt.parse_speed_mbps(getattr(args, "up_mbps", 0), "上传上限")
-    enabled = 0 if (not is_admin and expires_at and rt.today_cn_str() > expires_at) else 1
-    disabled_reason = "expired" if enabled == 0 else ""
-    traffic_cycle_start = rt.user_cycle_start_for_expiry(conn, expires_at, is_admin=bool(is_admin))
-    stamp = rt.now_iso()
-    try:
-        conn.execute(
-            """INSERT INTO users
-               (username,is_admin,token,password,port,quota_bytes,enabled,disabled_reason,
-                note,expires_at,traffic_cycle_start,sub_mode,allowed_modes,assigned_ips,down_mbps,up_mbps,priority,created_at,updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (
-                args.username,
-                is_admin,
-                secrets.token_hex(32),
-                secrets.token_hex(32),
-                rt.allocate_port(conn),
-                0 if is_admin else rt.parse_quota_gb(args.quota_gb),
-                enabled,
-                disabled_reason,
-                note,
-                expires_at,
-                traffic_cycle_start,
-                sub_mode,
-                allowed_modes_str,
-                json.dumps(assigned_ips, separators=(",", ":")),
-                down_mbps,
-                up_mbps,
-                priority,
-                stamp,
-                stamp,
-            ),
-        )
-        conn.commit()
-    except sqlite3.IntegrityError as exc:
-        raise ManagerError(f"用户已存在或随机凭据发生冲突：{args.username}") from exc
-    rt.apply_runtime(conn)
-    row = rt.get_user(conn, args.username)
+    row = services.create_user(
+        conn,
+        username=args.username,
+        quota_gb=args.quota_gb,
+        note=getattr(args, "note", ""),
+        expires_at=getattr(args, "expires_at", ""),
+        sub_mode=getattr(args, "sub_mode", None),
+        allowed_modes=getattr(args, "allowed_modes", None),
+        priority=getattr(args, "priority", "standard"),
+        assigned_ips=getattr(args, "assigned_ips", None),
+        down_mbps=getattr(args, "down_mbps", 0),
+        up_mbps=getattr(args, "up_mbps", 0),
+        validate_assigned_ips=bool(getattr(args, "validate_assigned_ips", False)),
+    )
     print(f"用户：{row['username']} ({'管理员' if row['is_admin'] else '普通用户'})")
     print(f"Hysteria2 端口：{row['port']}/udp")
     if row["tuic_port"]:
@@ -155,7 +102,6 @@ def cmd_add(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     print(f"启用模式：{' + '.join('校园免流' if m == 'campus' else '科学上网' for m in allowed)}")
     print(f"校园免流订阅（{'已启用' if 'campus' in allowed else '未启用'}）：{links['campus']}")
     print(f"科学上网订阅（{'已启用' if 'normal' in allowed else '未启用'}）：{links['normal']}")
-    print(f"旧版免流链接（{'桥接校园免流' if 'campus' in allowed else '未启用·需开校园免流'}）：{links['legacy']}")
     if row["is_admin"]:
         print(f"管理网页（30天免密固定地址）：{rt.admin_page_link(row)}")
         print(f"首次一次性登录链接（5分钟有效）：{rt.admin_login_link(conn)}")
@@ -188,7 +134,6 @@ def print_user(row: sqlite3.Row, *, include_secret: bool = False) -> None:
         print(f"     订阅：{rt.user_link(row)}")
         print(f"     校园免流订阅（{'已启用' if 'campus' in allowed else '未启用'}）：{links['campus']}")
         print(f"     科学上网订阅（{'已启用' if 'normal' in allowed else '未启用'}）：{links['normal']}")
-        print(f"     旧版免流链接（{'桥接校园免流' if 'campus' in allowed else '未启用·需开校园免流'}）：{links['legacy']}")
         if row["is_admin"]:
             print(f"     管理网页（30天免密固定地址）：{rt.admin_page_link(row)}")
             print("     获取一次性登录链接：sb-user login-url")
@@ -240,99 +185,39 @@ def cmd_show(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
 
 
 def cmd_mode(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
-    row = rt.get_user(conn, args.username)
     allowed = rt.parse_allowed_modes(args.modes)
-    primary = allowed[0]
-    conn.execute(
-        "UPDATE users SET allowed_modes=?, sub_mode=?, updated_at=? WHERE id=?",
-        (rt.format_allowed_modes(allowed), primary, rt.now_iso(), row["id"]),
-    )
-    conn.commit()
-    rt.render_subscriptions(conn)
-    updated = rt.get_user(conn, args.username)
-    rt.print_user(updated, include_secret=True)
+    services.update_user_profile(conn, args.username, {"allowed_modes": allowed})
+    rt.print_user(rt.get_user(conn, args.username), include_secret=True)
 
 
 def cmd_quota(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
-    rt.collect_usage(conn, render=False)
-    row = rt.get_user(conn, args.username)
-    quota_bytes = rt.parse_quota_gb(args.quota_gb)
-    conn.execute("UPDATE users SET quota_bytes=?,updated_at=? WHERE id=?", (quota_bytes, rt.now_iso(), row["id"]))
-    conn.commit()
-    updated = rt.get_user(conn, args.username)
-    if rt.maybe_recover_user(conn, updated):
-        rt.apply_runtime(conn)
-    else:
-        policy_changed, removed_ports = rt.enforce_user_policies(conn)
-        if policy_changed:
-            rt.apply_runtime(conn, removed_ports=removed_ports or None)
-        else:
-            rt.render_subscriptions(conn)
-    rt.print_user(rt.get_user(conn, args.username))
+    rt.print_user(services.set_user_quota(conn, args.username, args.quota_gb))
 
 
 def cmd_reset(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
-    rt.collect_usage(conn, render=False)
-    row = rt.get_user(conn, args.username)
-    conn.execute(
-        """UPDATE users SET upload_bytes=0,download_bytes=0,
-           last_upload_counter=0,last_download_counter=0,updated_at=? WHERE id=?""",
-        (rt.now_iso(), row["id"]),
-    )
-    conn.commit()
-    updated = rt.get_user(conn, args.username)
-    if rt.maybe_recover_user(conn, updated):
-        rt.apply_runtime(conn)
-    else:
-        rt.sync_counter_rules(conn, flush=False)
-        rt.render_subscriptions(conn)
+    services.reset_user_usage(conn, args.username)
     print(f"已清零用户 {args.username} 的上传和下载累计流量。")
 
 
 def cmd_toggle(conn: sqlite3.Connection, args: argparse.Namespace, enabled: bool) -> None:
-    rt.collect_usage(conn, render=False)
-    row = rt.get_user(conn, args.username)
-    reason = "" if enabled else "manual"
-    conn.execute(
-        "UPDATE users SET enabled=?,disabled_reason=?,updated_at=? WHERE id=?",
-        (1 if enabled else 0, reason, rt.now_iso(), row["id"]),
-    )
-    conn.commit()
-    rt.apply_runtime(conn, removed_ports=None if enabled else rt.user_ports(row, include_stale_tuic=True))
+    services.set_user_enabled(conn, args.username, enabled)
     print(f"用户 {args.username} 已{'启用' if enabled else '停用'}。")
 
 
 def cmd_delete(conn: sqlite3.Connection, args: argparse.Namespace) -> None:
     if not args.yes:
         raise ManagerError("删除用户会使其凭据和订阅失效；请追加 --yes 确认。")
-    rt.collect_usage(conn, render=False)
-    row = rt.get_user(conn, args.username)
-    if row["is_admin"]:
-        successor = conn.execute("SELECT id FROM users WHERE id<>? ORDER BY id LIMIT 1", (row["id"],)).fetchone()
-        if successor is not None:
-            conn.execute(
-                "UPDATE users SET is_admin=1,priority='admin',expires_at='',traffic_cycle_start=?,down_mbps=0,up_mbps=0,assigned_ips='[]',updated_at=? WHERE id=?",
-                (rt.current_billing_cycle(conn), rt.now_iso(), successor["id"]),
-            )
-    conn.execute("DELETE FROM users WHERE id=?", (row["id"],))
-    conn.commit()
-    rt.apply_runtime(conn, removed_ports=rt.user_ports(row, include_stale_tuic=True))
+    services.delete_user(conn, args.username)
     print(f"用户 {args.username} 已删除。")
 
 
 def cmd_rotate(conn: sqlite3.Connection, args: argparse.Namespace, field: str) -> None:
-    rt.collect_usage(conn, render=False)
-    row = rt.get_user(conn, args.username)
-    value = secrets.token_hex(32)
-    conn.execute(f"UPDATE users SET {field}=?,updated_at=? WHERE id=?", (value, rt.now_iso(), row["id"]))
-    conn.commit()
+    updated = services.rotate_user_secret(conn, args.username, field)
     if field == "password":
-        rt.apply_runtime(conn)
         print(f"用户 {args.username} 的 Hysteria2/TUIC 密码已轮换，旧节点立即失效。")
     else:
-        rt.render_subscriptions(conn)
         print(f"用户 {args.username} 的订阅令牌已轮换，旧订阅 URL 立即失效。")
-    rt.print_user(rt.get_user(conn, args.username), include_secret=True)
+    rt.print_user(updated, include_secret=True)
 
 
 def cmd_collect(conn: sqlite3.Connection, _args: argparse.Namespace) -> None:
@@ -427,7 +312,7 @@ def main() -> int:
             rt.cmd_web(args)
             return 0
         with rt.process_lock():
-            with rt.connect() as conn:
+            with contextlib.closing(rt.connect()) as conn:
                 handlers = {
                     "init": rt.cmd_init,
                     "add": lambda c, a: rt.cmd_add(c, argparse.Namespace(username=a.username, quota_gb=a.quota_gb, allowed_modes=a.modes)),
