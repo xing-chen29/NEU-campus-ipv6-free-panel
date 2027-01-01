@@ -763,11 +763,10 @@ class CollectorThread(threading.Thread):
 
     def run(self) -> None:
         last_sample_mono = 0.0
-        tick_wait = min(1.0, self.sample_interval)
-        while not self._stop_event.wait(tick_wait):
+        while not self._stop_event.is_set():
             now_mono = time.monotonic()
             effective_interval = (
-                min(self.sample_interval, 1.5)
+                min(self.sample_interval, 1.0)
                 if telemetry.state.has_active_viewer()
                 else self.sample_interval
             )
@@ -786,6 +785,12 @@ class CollectorThread(threading.Thread):
                 except Exception as exc:
                     with self._lock:
                         self._last_error = f"{type(exc).__name__}: {exc}"[:160]
+            now_after = time.monotonic()
+            next_sample = max(0.05, effective_interval - (now_after - last_sample_mono))
+            next_flush = max(0.05, self.flush_interval - (now_after - self._last_flush_mono))
+            wait_s = min(next_sample, next_flush, 1.0)
+            if self._stop_event.wait(wait_s):
+                break
 
     def stop(self, *, flush: bool = True, timeout: float = 5.0) -> None:
         self._stop_event.set()

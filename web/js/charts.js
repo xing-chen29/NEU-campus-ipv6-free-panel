@@ -11,43 +11,126 @@ function measureSvgBox(svg, fallbackW, fallbackH) {
   return { w, h };
 }
 
-/* Crisp 1:1 60-second Waveform SVG (no preserveAspectRatio="none" distortion) */
+const KB = 1024;
+const MB = 1024 * 1024;
+const GB = 1024 * 1024 * 1024;
+const SPEED_STEPS = [
+  100 * KB, 250 * KB, 500 * KB,
+  1 * MB, 2 * MB, 5 * MB, 10 * MB, 20 * MB, 50 * MB, 100 * MB, 200 * MB, 500 * MB,
+  1 * GB,
+];
+
+function niceSpeedScale(maxVal) {
+  const target = Math.max(0, maxVal) * 1.15;
+  for (const step of SPEED_STEPS) {
+    if (target <= step) return step;
+  }
+  const unit = 256 * MB;
+  return Math.ceil(target / unit) * unit;
+}
+
+function formatAxisSpeed(bps) {
+  if (bps >= GB) return `${Number((bps / GB).toFixed(1))} GB/s`;
+  if (bps >= MB) return `${Number((bps / MB).toFixed(1))} MB/s`;
+  return `${Math.round(bps / KB)} KB/s`;
+}
+
+/* Monotone cubic Hermite spline (Fritsch-Carlson): smooth without undershooting below 0 */
+function monotoneCubicPath(pts) {
+  const n = pts.length;
+  if (n < 2) return pts.length ? `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}` : '';
+  const dx = [];
+  const dy = [];
+  const m = [];
+  for (let i = 0; i < n - 1; i++) {
+    dx.push(pts[i + 1][0] - pts[i][0]);
+    dy.push(pts[i + 1][1] - pts[i][1]);
+    m.push(dx[i] > 0 ? dy[i] / dx[i] : 0);
+  }
+  const tangents = new Array(n).fill(0);
+  tangents[0] = m[0];
+  tangents[n - 1] = m[n - 2];
+  for (let i = 1; i < n - 1; i++) {
+    if (m[i - 1] * m[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      tangents[i] = (m[i - 1] + m[i]) / 2;
+    }
+  }
+  for (let i = 0; i < n - 1; i++) {
+    if (Math.abs(m[i]) < 1e-6) {
+      tangents[i] = 0;
+      tangents[i + 1] = 0;
+    } else {
+      const a = tangents[i] / m[i];
+      const b = tangents[i + 1] / m[i];
+      const s = a * a + b * b;
+      if (s > 9) {
+        const t = 3 / Math.sqrt(s);
+        tangents[i] = t * a * m[i];
+        tangents[i + 1] = t * b * m[i];
+      }
+    }
+  }
+  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    const x1 = pts[i][0] + h;
+    const y1 = pts[i][1] + tangents[i] * h;
+    const x2 = pts[i + 1][0] - h;
+    const y2 = pts[i + 1][1] - tangents[i + 1] * h;
+    d += ` C${x1.toFixed(1)},${y1.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)} ${pts[i + 1][0].toFixed(1)},${pts[i + 1][1].toFixed(1)}`;
+  }
+  return d;
+}
+
+/* Crisp 1:1 60-second Smooth Area Curve SVG (Beszel/Vercel style) */
 export function drawWave() {
   const svg = $('#mini-wave');
   if (!svg) return;
-  const { w, h } = measureSvgBox(svg, 480, 68);
+  const { w, h } = measureSvgBox(svg, 480, 76);
   svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
-  const padL = 2, padR = 2, padTop = 10, padBot = 6;
-  const plotW = w - padL - padR;
-  const plotH = h - padTop - padBot;
+  const padL = 2, padR = 6, padTop = 14, padBot = 6;
+  const plotW = Math.max(40, w - padL - padR);
+  const plotH = Math.max(24, h - padTop - padBot);
   const data = state.wave;
-  const peak = Math.max(1024, ...data);
-  const maxObserved = Math.max(...data);
+  const maxObserved = Math.max(0, ...data);
+  const scale = niceSpeedScale(maxObserved);
+  const baseY = h - padBot;
+  const midY = padTop + plotH / 2;
 
   const pts = data.map((v, i) => {
+    const clamped = Math.max(0, Math.min(scale, Number(v) || 0));
     const x = padL + (i * plotW / Math.max(1, data.length - 1));
-    const y = h - padBot - (Math.max(0, v) / peak) * plotH;
+    const y = baseY - (clamped / scale) * plotH;
     return [x, y];
   });
-  const d = pts.map((p, i) => `${i ? 'L' : 'M'}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(' ');
-  const area = `${d} L${(padL + plotW).toFixed(1)},${(h - padBot).toFixed(1)} L${padL},${(h - padBot).toFixed(1)} Z`;
+  const d = monotoneCubicPath(pts);
+  const area = `${d} L${(padL + plotW).toFixed(1)},${baseY.toFixed(1)} L${padL},${baseY.toFixed(1)} Z`;
 
   let markerHtml = '';
   if (waveHoverIdx >= 0 && waveHoverIdx < pts.length) {
     const [mx, my] = pts[waveHoverIdx];
-    markerHtml = `<line x1="${mx.toFixed(1)}" y1="${padTop}" x2="${mx.toFixed(1)}" y2="${h - padBot}" stroke="var(--accent)" stroke-opacity="0.35" stroke-dasharray="2 2"/>
-      <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="3.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>`;
+    markerHtml = `<line x1="${mx.toFixed(1)}" y1="${padTop}" x2="${mx.toFixed(1)}" y2="${baseY}" stroke="var(--accent)" stroke-opacity="0.35" stroke-dasharray="2 2"/>
+      <circle cx="${mx.toFixed(1)}" cy="${my.toFixed(1)}" r="4" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>`;
+  } else if (pts.length) {
+    const [lx, ly] = pts[pts.length - 1];
+    markerHtml = `<circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="6" fill="var(--accent)" fill-opacity="0.18"/>
+      <circle cx="${lx.toFixed(1)}" cy="${ly.toFixed(1)}" r="3" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5"/>`;
   }
 
   svg.innerHTML = `
     <defs>
       <linearGradient id="waveGrad" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22"/>
-        <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.01"/>
+        <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>
       </linearGradient>
     </defs>
-    <line x1="${padL}" y1="${padTop}" x2="${w - padR}" y2="${padTop}" stroke="var(--line)" stroke-dasharray="2 3"/>
-    <text x="${padL + 2}" y="${padTop - 2}" fill="var(--muted)" font-size="10.5">${escapeHtml(formatSpeed(maxObserved))}</text>
+    <line x1="${padL}" y1="${padTop}" x2="${w - padR}" y2="${padTop}" stroke="var(--line)" stroke-dasharray="3 3"/>
+    <line x1="${padL}" y1="${midY.toFixed(1)}" x2="${w - padR}" y2="${midY.toFixed(1)}" stroke="var(--line)" stroke-dasharray="3 3"/>
+    <line x1="${padL}" y1="${baseY}" x2="${w - padR}" y2="${baseY}" stroke="var(--line)"/>
+    <text x="${padL + 2}" y="${padTop - 4}" fill="var(--muted)" font-size="10.5" opacity="0.8">${escapeHtml(formatAxisSpeed(scale))}</text>
+    <text x="${padL + 2}" y="${(midY - 3).toFixed(1)}" fill="var(--muted)" font-size="10" opacity="0.7">${escapeHtml(formatAxisSpeed(scale / 2))}</text>
     <path d="${area}" fill="url(#waveGrad)"/>
     <path d="${d}" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
     ${markerHtml}`;
@@ -210,14 +293,20 @@ export function initCharts() {
   if (waveWrap && waveTip) {
     const handleWaveMove = clientX => {
       const rect = waveWrap.getBoundingClientRect();
-      const rel = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      const idx = Math.round(rel * Math.max(0, state.wave.length - 1));
+      const padL = 2, padR = 6;
+      const plotW = Math.max(1, rect.width - padL - padR);
+      const rel = Math.max(0, Math.min(1, (clientX - rect.left - padL) / plotW));
+      const lastIdx = Math.max(0, state.wave.length - 1);
+      const idx = Math.round(rel * lastIdx);
+      const secAgo = lastIdx - idx;
       waveHoverIdx = idx;
       drawWave();
-      waveTip.textContent = formatSpeed(state.wave[idx] || 0);
+      const timeLabel = secAgo === 0 ? '当前' : `${secAgo}秒前`;
+      waveTip.textContent = `${timeLabel} · ${formatSpeed(state.wave[idx] || 0)}`;
       waveTip.classList.add('show');
-      const tipW = waveTip.offsetWidth || 80;
-      const left = Math.max(2, Math.min(rect.width - tipW - 2, rel * rect.width - tipW / 2));
+      const tipW = waveTip.offsetWidth || 104;
+      const pointX = padL + (idx / Math.max(1, lastIdx)) * plotW;
+      const left = Math.max(2, Math.min(rect.width - tipW - 2, pointX - tipW / 2));
       waveTip.style.left = `${Math.round(left)}px`;
     };
     waveWrap.addEventListener('pointermove', e => handleWaveMove(e.clientX));

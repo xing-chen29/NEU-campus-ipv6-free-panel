@@ -537,7 +537,7 @@ def web_users_payload(
         total_speed, speeds = rt.measure_speeds(rows)
     else:
         rows = rt.all_users(conn)
-        snap_counters, _snap_seen, _snap_fam, _snap_ok, _snap_at = telemetry.state.get_counter_snapshot()
+        snap_counters, _snap_seen, _snap_fam, _snap_ok, snap_at = telemetry.state.get_counter_snapshot()
         totals_for_speed: dict[int, int] = {}
         for row in rows:
             uid = int(row["id"])
@@ -556,7 +556,11 @@ def web_users_payload(
                     up += dup
                     down += ddown
             totals_for_speed[uid] = up + down
-        total_speed, speeds = telemetry.state.measure_speeds(totals_for_speed)
+        total_speed, speeds = telemetry.state.measure_speeds(
+            totals_for_speed,
+            now=snap_at if snap_at > 0 else None,
+            hold_on_short=True,
+        )
     monthly_quota = rt.server_monthly_quota(conn)
     srv_reset_day = rt.billing_reset_day(conn)
     today_str = rt.today_cn_str()

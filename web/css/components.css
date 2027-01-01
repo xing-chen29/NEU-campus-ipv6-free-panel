@@ -169,7 +169,7 @@
 .bar.danger { background: var(--danger); }
 
 /* Waveform & 30-day History Charts (crisp 1:1 ResizeObserver viewBox) */
-.wave-wrap { position: relative; margin-top: 10px; width: 100%; height: 68px; }
+.wave-wrap { position: relative; margin-top: 10px; width: 100%; height: 76px; }
 .wave-svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .wave-tip {
   position: absolute; top: -4px; z-index: 10; pointer-events: none;

@@ -237,6 +237,22 @@ class TestPhase3Performance(unittest.TestCase):
             server.server_close()
             t.join(timeout=3)
 
+    def test_snapshot_speed_uses_snap_at_and_holds_between_samples(self) -> None:
+        ts = telemetry.TelemetryState()
+        t0, _ = ts.measure_speeds({1: 1000}, now=10.0, hold_on_short=True)
+        self.assertIsNone(t0)
+        t1, per1 = ts.measure_speeds({1: 2000}, now=11.0, hold_on_short=True)
+        self.assertEqual(t1, 1000)
+        self.assertEqual(per1[1], 1000)
+        # Polling again with the same snapshot timestamp must hold speed, not drop to None/0.
+        t_hold, per_hold = ts.measure_speeds({1: 2000}, now=11.0, hold_on_short=True)
+        self.assertEqual(t_hold, 1000)
+        self.assertEqual(per_hold[1], 1000)
+        # Next real sample 1s later calculates exact delta / 1.0s (not double-counted).
+        t2, per2 = ts.measure_speeds({1: 3500}, now=12.0, hold_on_short=True)
+        self.assertEqual(t2, 1500)
+        self.assertEqual(per2[1], 1500)
+
 
 if __name__ == "__main__":
     unittest.main()

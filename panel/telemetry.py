@@ -27,6 +27,7 @@ class TelemetryState:
         self._last_access_stack: Dict[int, str] = {}
 
         self._speed_sample: Optional[Tuple[float, Dict[int, int]]] = None
+        self._last_speed_result: Optional[Tuple[Optional[int], Dict[int, Optional[int]]]] = None
         self._cpu_sample: Optional[Tuple[int, int]] = None
 
         self._last_viewer_poll_mono: float = 0.0
@@ -180,6 +181,8 @@ class TelemetryState:
         self,
         totals_by_user: Dict[int, int],
         now: Optional[float] = None,
+        *,
+        hold_on_short: bool = False,
     ) -> Tuple[Optional[int], Dict[int, Optional[int]]]:
         moment = time.monotonic() if now is None else now
         per_user: Dict[int, Optional[int]] = {uid: None for uid in totals_by_user}
@@ -189,6 +192,9 @@ class TelemetryState:
                 prev_at, prev = self._speed_sample
                 elapsed = moment - prev_at
                 if elapsed < 0.2:
+                    if hold_on_short and self._last_speed_result is not None:
+                        prev_total, prev_per = self._last_speed_result
+                        return prev_total, {uid: prev_per.get(uid) for uid in totals_by_user}
                     return total_bps, per_user
                 common = [uid for uid in totals_by_user if uid in prev]
                 if common:
@@ -196,12 +202,14 @@ class TelemetryState:
                     total_bps = int(sum(deltas) / elapsed)
                     for uid, delta in zip(common, deltas):
                         per_user[uid] = int(delta / elapsed)
+                    self._last_speed_result = (total_bps, dict(per_user))
             self._speed_sample = (moment, dict(totals_by_user))
         return total_bps, per_user
 
     def reset_speed_sample(self) -> None:
         with self._lock:
             self._speed_sample = None
+            self._last_speed_result = None
 
     def compute_cpu_percent(self, total: int, idle: int) -> Optional[float]:
         with self._lock:
